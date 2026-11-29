@@ -174,12 +174,9 @@ ViewerWebsite:
 
 
 HeartbeatMonitor:
-  # The URL of the website to monitor for availability
   Enable: True
-  WebsiteURL: https://uptime.betterstack.com/api/v1/heartbeat/GmJNdkYFxurqCX6pmA2KiwZT
-  # How long to wait for a response from the website before considering it down in seconds
+  WebsiteURL: https://sydneyapp.desmana-eagle.ts.net:8444/ping/dxtpntnko7fudiehq7rjug/spello-powercontroller
   HeartbeatTimeout: 5
-  # How often to post the state to the heartbeat monitor (in seconds)
   Frequency: 20
 
 # Enter your settings here if you want to be emailed when there's a critical error 
