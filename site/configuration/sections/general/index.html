@@ -1181,7 +1181,11 @@
 </tr>
 <tr>
 <td style="text-align: left;">TempProbeAveragingWindow</td>
-<td style="text-align: left;">Optional rolling-average window, in seconds, for temperature probe readings. When greater than zero, every use of a probe temperature (output <code>TempProbeConstraints</code>, <code>TempProbeLogging</code>, and the viewer/data API) uses the trailing average over this many seconds instead of the instantaneous reading. This smooths brief temperature spikes that would otherwise immediately flip an output. Set to <code>0</code>, leave blank, or omit to disable (point-in-time readings are used).</td>
+<td style="text-align: left;">Optional rolling window, in seconds, for temperature probe readings. When greater than zero, every use of a probe temperature (output <code>TempProbeConstraints</code>, <code>TempProbeLogging</code>, and the viewer/data API) uses the trailing <strong>median</strong> over this many seconds instead of the instantaneous reading. This smooths brief temperature spikes that would otherwise immediately flip an output; the median also ignores a minority of outlier readings outright. Set to <code>0</code>, leave blank, or omit to disable (point-in-time readings are used).</td>
+</tr>
+<tr>
+<td style="text-align: left;">TempProbeMinSamples</td>
+<td style="text-align: left;">Optional. Minimum number of in-window samples required before the rolling median above is trusted. When fewer samples are present (for example just after startup, or after a run of unavailable/out-of-range readings), the probe reads as unavailable rather than falling back to a single raw reading. For a <code>GreaterThan</code> constraint this fails safe — the output stays off. Defaults to <code>1</code> (floored at <code>1</code>); omit to accept any non-empty window. Pair with per-probe <code>MinTemp</code>/<code>MaxTemp</code> bounds (configured in the <code>SCSmartDevices</code> device section; see the sc-smart-device docs) to reject out-of-range readings at source.</td>
 </tr>
 <tr>
 <td style="text-align: left;">ReportCriticalErrorsDelay</td>
