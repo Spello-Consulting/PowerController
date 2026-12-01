@@ -10,6 +10,8 @@ General:
   # A default price to use if the Amber API is not available and there is no schedule price defined
   DefaultPrice: 32.0
   TempProbeAveragingWindow: 60
+  TempProbeMinSamples: 20
+  
 
 Website:
   HostingIP: 0.0.0.0
@@ -72,10 +74,16 @@ SCSmartDevices:
         - Name: "Pool Solar"
         - Name: "Temp Pool Water"
           RequiresOutput: "Pool Pump Output"
+          MinTemp: 0.0
+          MaxTemp: 35.0
         - Name: "Temp Solar Return"
           RequiresOutput: "Solar Pump"
         - Name: "Temp Roof"
+          MinTemp: 0.0
+          MaxTemp: 60.0
         - Name: "Temp Air"
+          MinTemp: 0.0
+          MaxTemp: 45.0
     - Name: Pool Solar Fan
       Model: ShellyPlus1PM
       Hostname: 192.168.87.22
@@ -130,6 +138,7 @@ SCSmartDevices:
         - Name: "Network Rack O1"
       Meters:
         - Name: "Network Rack M1"
+
 
 # Configure the outputs for your devices and how they behave
 Outputs:
@@ -194,9 +203,11 @@ Outputs:
         Condition: GreaterThan
         Temperature: 37.0
         FallBackTemp: 33.0
+        AtLeastSeconds: 120
       - TempProbe: Temp Pool Water
         Condition: LessThan
         Temperature: 31.0
+        AtLeastSeconds: 120
   - Name: Solar Fan   # Power Breaker 3
     DeviceOutput: Solar Fan Output
     Mode: Schedule
@@ -346,7 +357,6 @@ Outputs:
     Schedule: General
     HideFromWebApp: True
     HideFromViewerApp: False
-
 
 
 UPSIntegration:
@@ -520,6 +530,7 @@ TempProbeLogging:
             - Temp Air
             - Temp Roof
           DaysToShow: 10
+
 
 # Optionally use this section to specify the geographic location and timezone of your installation. This is used to determine the dawn and dusk times for scheduled events.
 # You can do this in one of three ways:
