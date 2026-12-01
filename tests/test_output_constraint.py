@@ -19,6 +19,8 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import temp_probe_averager as tpa_module
+from cerberus import Validator
+from config_schemas import ConfigSchema
 from output_constraint import OutputConstraint
 from sc_smart_device import SmartDeviceStatus, SmartDeviceView
 from temp_probe_averager import TempProbeAverager
@@ -270,3 +272,33 @@ class TestConstraintDwell:
         c.are_there_temp_probe_constraints(_make_view(35.0, 25.0, output_state=True), False)
         clock.advance(40)
         assert c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=True), False) == (False, None)
+
+
+def _temp_probe_constraint_schema():
+    """Return the TempProbeConstraints item schema as the config validator sees it."""
+    outputs = ConfigSchema().validation["Outputs"]
+    return outputs["schema"]["schema"]["TempProbeConstraints"]["schema"]["schema"]
+
+
+class TestTempProbeConstraintSchema:
+    """Regression guard: the config schema must accept every field the output honours.
+
+    Issue 127 added the AtLeastSeconds field to OutputConstraint but originally not to
+    the config schema, so SCConfigManager rejected a real config with
+    'AtLeastSeconds - unknown field'. These tests fail if the schema drifts from the code.
+    """
+
+    def test_schema_accepts_at_least_seconds(self):
+        item = {"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0, "FallBackTemp": 33.0, "AtLeastSeconds": 60}
+        validator = Validator({"c": {"type": "dict", "schema": _temp_probe_constraint_schema()}})
+        assert validator.validate({"c": item}), validator.errors
+
+    def test_schema_accepts_minimal_constraint_without_at_least_seconds(self):
+        item = {"TempProbe": "Temp Pool Water", "Condition": "LessThan", "Temperature": 31.0}
+        validator = Validator({"c": {"type": "dict", "schema": _temp_probe_constraint_schema()}})
+        assert validator.validate({"c": item}), validator.errors
+
+    def test_schema_rejects_negative_at_least_seconds(self):
+        item = {"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0, "AtLeastSeconds": -5}
+        validator = Validator({"c": {"type": "dict", "schema": _temp_probe_constraint_schema()}})
+        assert not validator.validate({"c": item})

@@ -223,6 +223,7 @@ class ConfigSchema:
                                     "Condition": {"type": "string", "required": True, "allowed": ["GreaterThan", "LessThan"]},
                                     "Temperature": {"type": "number", "required": True, "min": -50.0, "max": 150.0},
                                     "FallBackTemp": {"type": "number", "required": False, "nullable": True, "min": -50.0, "max": 150.0},
+                                    "AtLeastSeconds": {"type": "number", "required": False, "nullable": True, "min": 0},
                                 },
                             },
                         },
