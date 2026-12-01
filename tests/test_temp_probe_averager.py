@@ -35,13 +35,15 @@ def _make_logger():
     return m
 
 
-def _make_config(window):
-    """Build a mock SCConfigManager returning the supplied averaging window."""
+def _make_config(window, min_samples=None):
+    """Build a mock SCConfigManager returning the supplied averaging window / min samples."""
     cfg = MagicMock()
 
     def _get(*keys, default=None):
         if keys == ("General", "TempProbeAveragingWindow"):
             return window
+        if keys == ("General", "TempProbeMinSamples"):
+            return min_samples if min_samples is not None else default
         return default
 
     cfg.get.side_effect = _get
@@ -130,7 +132,7 @@ class TestAveraging:
         avg.record(view)
         assert avg.get_temperature(view, PROBE_ID) == 25.0
 
-    def test_mean_of_in_window_samples(self, clock):
+    def test_median_of_in_window_samples(self, clock):
         avg = TempProbeAverager(_make_config(300), _make_logger())
         for i, temp in enumerate((20.0, 30.0, 40.0)):
             clock.advance(10)
@@ -139,7 +141,7 @@ class TestAveraging:
         assert avg.get_temperature(view, PROBE_ID) == pytest.approx(30.0)
 
     def test_brief_spike_is_damped(self, clock):
-        """The core bug: a brief spike must not drag the average over the threshold."""
+        """The core bug: a brief spike must not drag the window value over the threshold."""
         avg = TempProbeAverager(_make_config(300), _make_logger())
         view = None
         for temp in (25.0, 25.0, 25.0, 60.0, 25.0):
@@ -147,9 +149,22 @@ class TestAveraging:
             view = _make_view(temp, _reading_time(clock))
             avg.record(view)
         result = avg.get_temperature(view, PROBE_ID)
-        # Mean is 32.0, comfortably below a 40°C constraint that the raw 60 spike would trip.
-        assert result == pytest.approx(32.0)
+        # Median is 25.0 — the lone 60°C spike is ignored entirely.
+        assert result == pytest.approx(25.0)
         assert result < 40.0
+
+    def test_minority_outliers_do_not_trip_threshold(self, clock):
+        """Up to a minority of in-range-but-wrong samples must not cross a threshold."""
+        avg = TempProbeAverager(_make_config(300), _make_logger())
+        view = None
+        # Two bogus 50°C reads among four good 20°C reads: median stays at 20.
+        for temp in (20.0, 20.0, 20.0, 20.0, 50.0, 50.0):
+            clock.advance(10)
+            view = _make_view(temp, _reading_time(clock))
+            avg.record(view)
+        result = avg.get_temperature(view, PROBE_ID)
+        assert result == pytest.approx(20.0)
+        assert result < 37.0
 
     def test_old_samples_pruned(self, clock):
         avg = TempProbeAverager(_make_config(60), _make_logger())
@@ -197,16 +212,85 @@ class TestAveraging:
         avg.record(view)
         assert avg.get_temperature(view, PROBE_ID) is None
 
-    def test_enabled_no_samples_falls_back_to_point_in_time(self, clock):
+    def test_none_reading_adds_no_sample(self, clock):
+        """A rejected/unavailable reading (None) must never enter the window (Issue 129)."""
+        avg = TempProbeAverager(_make_config(300), _make_logger())
+        view = None
+        for _ in range(3):
+            clock.advance(10)
+            view = _make_view(None, _reading_time(clock))
+            avg.record(view)
+        # No numeric sample was ever buffered, and the probe reads as unavailable.
+        assert not avg._samples.get(PROBE_ID)
+        assert avg.get_temperature(view, PROBE_ID) is None
+
+    def test_enabled_no_samples_returns_none(self, clock):
         avg = TempProbeAverager(_make_config(300), _make_logger())
         view = _make_view(25.0, _reading_time(clock))
-        # No record() called yet -> no samples -> fall back to the raw reading.
-        assert avg.get_temperature(view, PROBE_ID) == 25.0
+        # No record() called yet -> no samples -> fail safe as unavailable (no raw fallback).
+        assert avg.get_temperature(view, PROBE_ID) is None
+
+    def test_under_min_samples_returns_none(self, clock):
+        avg = TempProbeAverager(_make_config(300, min_samples=3), _make_logger())
+        view = None
+        for temp in (20.0, 22.0):  # only 2 samples, min is 3
+            clock.advance(10)
+            view = _make_view(temp, _reading_time(clock))
+            avg.record(view)
+        assert avg.get_temperature(view, PROBE_ID) is None
+
+    def test_at_min_samples_returns_median(self, clock):
+        avg = TempProbeAverager(_make_config(300, min_samples=3), _make_logger())
+        view = None
+        for temp in (20.0, 22.0, 24.0):  # exactly 3 samples
+            clock.advance(10)
+            view = _make_view(temp, _reading_time(clock))
+            avg.record(view)
+        assert avg.get_temperature(view, PROBE_ID) == pytest.approx(22.0)
+
+    def test_min_samples_floored_at_one(self):
+        avg = TempProbeAverager(_make_config(300, min_samples=0), _make_logger())
+        assert avg.min_samples == 1
 
 
 # ---------------------------------------------------------------------------
 # Reinitialisation on config change
 # ---------------------------------------------------------------------------
+
+
+class TestWindowSampleStats:
+    """Diagnostic accessor used for debug-level state-change logging (Issue 128)."""
+
+    def test_disabled_returns_empty_stats(self, clock):
+        avg = TempProbeAverager(_make_config(0), _make_logger())
+        avg.record(_make_view(25.0, _reading_time(clock)))
+        assert avg.get_window_sample_stats(PROBE_ID) == (0, None, None)
+
+    def test_no_samples_returns_empty_stats(self):
+        avg = TempProbeAverager(_make_config(300), _make_logger())
+        assert avg.get_window_sample_stats(PROBE_ID) == (0, None, None)
+
+    def test_stats_reflect_in_window_samples(self, clock):
+        avg = TempProbeAverager(_make_config(300), _make_logger())
+        for temp in (20.0, 30.0, 40.0):
+            clock.advance(10)
+            avg.record(_make_view(temp, _reading_time(clock)))
+        count, win_min, win_max = avg.get_window_sample_stats(PROBE_ID)
+        assert count == 3
+        assert win_min == pytest.approx(20.0)
+        assert win_max == pytest.approx(40.0)
+
+    def test_stats_prune_expired_samples(self, clock):
+        avg = TempProbeAverager(_make_config(60), _make_logger())
+        # A high reading that will age out of the 60s window.
+        avg.record(_make_view(100.0, _reading_time(clock)))
+        for _ in range(3):
+            clock.advance(30)
+            avg.record(_make_view(20.0, _reading_time(clock)))
+        count, win_min, win_max = avg.get_window_sample_stats(PROBE_ID)
+        # Only the recent 20°C samples remain; the 100°C spike is pruned.
+        assert win_max == pytest.approx(20.0)
+        assert count >= 1
 
 
 class TestReinitialise:

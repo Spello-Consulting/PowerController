@@ -1,4 +1,6 @@
 """Helper class for evaluating output constraints."""
+import datetime as dt
+
 from sc_foundation import DateHelper, SCLogger
 from sc_smart_device import SmartDeviceView
 from sc_weather.models import WeatherCondition
@@ -20,6 +22,11 @@ class OutputConstraint:
         self.weather_integration = weather_integration
         self.device_output_id = device_output_id
         self.temp_probe_averager = temp_probe_averager
+
+        # Per-constraint contiguous-hold timers for the optional AtLeastSeconds dwell
+        # (Issue 127). Keyed "<probe_id>:on" / "<probe_id>:off"; value is when the condition
+        # most recently became contiguously true, or None when it is currently false.
+        self._dwell_since: dict[str, dt.datetime | None] = {}
 
         self.dates_off: list[dict] = []
         dates_off_list = output_config.get("DatesOff", [])
@@ -45,6 +52,9 @@ class OutputConstraint:
                 raise RuntimeError(f"Invalid FallBackTemp for TempProbeConstraint in output {name}. For a GreaterThan constraint, FallBackTemp must be less than the main Temperature.")
             if condition == "LessThan" and fall_back_temp and fall_back_temp <= temperature:
                 raise RuntimeError(f"Invalid FallBackTemp for TempProbeConstraint in output {name}. For a LessThan constraint, FallBackTemp must be greater than the main Temperature.")
+            at_least_seconds = constraint.get("AtLeastSeconds")
+            if at_least_seconds is not None and (isinstance(at_least_seconds, bool) or not isinstance(at_least_seconds, (int, float)) or at_least_seconds < 0):
+                raise RuntimeError(f"Invalid AtLeastSeconds for TempProbeConstraint in output {name}. Must be a non-negative number of seconds.")
             constraint["ProbeID"] = temp_probe_id
             self.temp_probe_constraints.append(constraint)
 
@@ -194,6 +204,54 @@ class OutputConstraint:
         self.logger.log_message(f"Weather constraint for output {self.name} matched ({matched_reason}). Output will turn ON.", "debug")
         return WeatherMode.TURN_ON
 
+    def describe_temp_probe_readings(self, view: SmartDeviceView) -> str | None:
+        """Build a human-readable diagnostic of the current temp-probe constraint readings.
+
+        Intended for ``debug``-level logging when an output changes state, so the averaged
+        value, raw point-in-time value and in-window sample stats behind a constraint
+        decision are visible in production logs. The per-tick trace in
+        :meth:`are_there_temp_probe_constraints` is logged at ``all`` verbosity, which
+        production log levels suppress; this summary surfaces the same facts at the moments
+        that matter (an output switching on or off).
+
+        Args:
+            view (SmartDeviceView): The current smart-device snapshot.
+
+        Returns:
+            str | None: A formatted summary, one segment per constraint, or ``None`` if this
+            output has no temp-probe constraints.
+        """
+        if not self.temp_probe_constraints:
+            return None
+
+        segments: list[str] = []
+        for constraint in self.temp_probe_constraints:
+            probe_name = constraint.get("TempProbe", "Unknown Probe")
+            probe_id = constraint.get("ProbeID")
+            condition = constraint.get("Condition")
+            set_temp = constraint.get("Temperature")
+            fall_back_temp = constraint.get("FallBackTemp")
+
+            if not isinstance(probe_id, int):
+                segments.append(f"{probe_name}: invalid probe id")
+                continue
+
+            averaged = self.temp_probe_averager.get_temperature(view, probe_id)
+            raw = view.get_temp_probe_temperature(probe_id)
+            count, win_min, win_max = self.temp_probe_averager.get_window_sample_stats(probe_id)
+
+            averaged_str = f"{averaged:.1f}°C" if averaged is not None else "N/A"
+            raw_str = f"{raw:.1f}°C" if raw is not None else "N/A"
+            window_str = f"{win_min:.1f}–{win_max:.1f}°C" if win_min is not None and win_max is not None else "N/A"
+            fall_back_str = f"{fall_back_temp}°C" if fall_back_temp is not None else "none"
+
+            segments.append(
+                f"{probe_name} [{condition} {set_temp}°C, fallback {fall_back_str}]: "
+                f"avg={averaged_str} raw={raw_str} samples={count} window={window_str}"
+            )
+
+        return "; ".join(segments)
+
     def are_there_temp_probe_constraints(self, view: SmartDeviceView, new_output_state: bool) -> tuple[bool, bool | None]:  # noqa: ARG002, PLR0912
         """Evaluate the temperature probe constraints to see if they require the output to be off.
 
@@ -217,55 +275,107 @@ class OutputConstraint:
                 continue
 
             probe_temp = self.temp_probe_averager.get_temperature(view, probe_id)
+            at_least_seconds = constraint.get("AtLeastSeconds")
+            on_key, off_key = f"{probe_id}:on", f"{probe_id}:off"
 
-            self.logger.log_message(f"Checking constraint: output {self.name}; probe: {probe_name}; condition: {condition}; set temp: {set_temp}°C; fall back temp: {fall_back_temp}°C; probe reads: {probe_temp}", "all")
+            self.logger.log_message(f"Checking constraint: output {self.name}; probe: {probe_name}; condition: {condition}; set temp: {set_temp}°C; fall back temp: {fall_back_temp}°C; at least: {at_least_seconds}s; probe reads: {probe_temp}", "all")
 
             if condition == "GreaterThan":
                 if probe_temp is None:
-                    # Issue 45: If temp probe = N/A for greater than condition, constaint exists
+                    # Issue 45: If temp probe = N/A for greater than condition, constraint exists.
+                    self._reset_dwell(on_key, off_key)
                     self.logger.log_message(f"Output {self.name} cannot turn on because temperature probe {probe_name} reading is not available.", "all")
                     return True, False
-                if probe_temp >= set_temp:
-                    continue  # No constaint for this condition
-                if fall_back_temp is None:  # No fall back range set for this condition
-                    if probe_temp < set_temp:
-                        self.logger.log_message(f"Output {self.name} cannot turn on because temperature probe {probe_name} is reading {probe_temp:.1f}°C less than a minimum temperature of {set_temp}°C.", "all")
-                        return True, False  # Less than set temp and fall back doesn't apply, must stay off
-                else:   # Fall back range has been set
-                    fall_back_temp = float(fall_back_temp)
-                    if probe_temp >= fall_back_temp and probe_temp < set_temp:  # pyright: ignore[reportOperatorIssue]
-                        if current_output_state:   # In the range and output currently on
-                            self.logger.log_message(f"Output {self.name} is ON and temperature probe {probe_name} is reading {probe_temp:.1f}°C which is within range of {fall_back_temp}°C to {set_temp}°C. No constraint.", "all")
-                            continue  # No constaint for this condition
-                        else:   # In the range and output currently off  # noqa: RET507
-                            self.logger.log_message(f"Output {self.name} is OFF and temperature probe {probe_name} is reading {probe_temp:.1f}°C which is within range of {fall_back_temp}°C to {set_temp}°C. Output must remain off.", "all")
-                            return True, False  # Less than set temp and fall back doesn't apply, must stay off
-                    if probe_temp < fall_back_temp:
-                        self.logger.log_message(f"Output {self.name} cannot turn on because temperature probe {probe_name} is reading {probe_temp:.1f}°C, less than the minimum temperature of {fall_back_temp}°C.", "all")
-                        return True, False  # Less than set temp and fall back doesn't apply, must stay off
-
-            if condition == "LessThan":
+                # permit_on: hot enough to allow/keep on; force_off: cold enough to drop out.
+                permit_on = probe_temp >= set_temp
+                force_off = probe_temp < set_temp if fall_back_temp is None else probe_temp < float(fall_back_temp)
+            elif condition == "LessThan":
                 if probe_temp is None:
-                    # Issue 45: Ignore temp probe = N/A for less than condition
+                    # Issue 45: Ignore temp probe = N/A for less than condition.
+                    self._reset_dwell(on_key, off_key)
                     self.logger.log_message(f"Temperature probe {probe_name} not available for output {self.name}.", "all")
                     continue
-                if probe_temp <= set_temp:
-                    continue  # No constaint for this condition
-                if fall_back_temp is None:  # No fall back range set for this condition
-                    if probe_temp > set_temp:
-                        self.logger.log_message(f"Output {self.name} cannot turn on because temperature probe {probe_name} is reading {probe_temp:.1f}°C more than a minimum temperature of {set_temp}°C.", "all")
-                        return True, False  # more than set temp and fall back doesn't apply, must stay off
-                else:
-                    fall_back_temp = float(fall_back_temp)
-                    if probe_temp <= fall_back_temp and probe_temp > set_temp:  # pyright: ignore[reportOperatorIssue]
-                        if current_output_state:  # In the range and output currently on
-                            self.logger.log_message(f"Output {self.name} is ON and temperature probe {probe_name} is reading {probe_temp:.1f}°C which is within range of {fall_back_temp}°C to {set_temp}°C. No constraint.", "all")
-                            continue  # No constaint for this condition
-                        else:   # In the range and output currently off  # noqa: RET507
-                            self.logger.log_message(f"Output {self.name} is OFF and temperature probe {probe_name} is reading {probe_temp:.1f}°C which is within range of {fall_back_temp}°C to {set_temp}°C. Output must remain off.", "all")
-                            return True, False  # Less than set temp and fall back doesn't apply, must stay off
-                    if probe_temp > fall_back_temp:
-                        self.logger.log_message(f"Output {self.name} cannot turn on because temperature probe {probe_name} is reading {probe_temp:.1f}°C, more than the maximum temperature of {fall_back_temp}°C.", "all")
-                        return True, False  # Less than set temp and fall back doesn't apply, must stay off
+                permit_on = probe_temp <= set_temp
+                force_off = probe_temp > set_temp if fall_back_temp is None else probe_temp > float(fall_back_temp)
+            else:
+                continue
+
+            # Issue 127: the optional AtLeastSeconds requires the permit-on / force-off
+            # condition to have held contiguously before the output may switch. When unset
+            # (or zero) the gate is transparent, reproducing the original behaviour.
+            permit_on_held, force_off_held = self._evaluate_dwell(on_key, off_key, permit_on, force_off, at_least_seconds)
+
+            if current_output_state:  # Currently ON: stays on unless the force-off condition has held.
+                if force_off and force_off_held:
+                    self.logger.log_message(f"Output {self.name}: temperature probe {probe_name} reading {probe_temp:.1f}°C has met the switch-off condition; output must turn off.", "all")
+                    return True, False
+                continue  # No constraint: stay on (within range, or force-off not yet held long enough).
+
+            # Currently OFF: may only turn on once the permit-on condition has held.
+            if permit_on and permit_on_held:
+                continue  # No constraint: the output is permitted to turn on.
+            self.logger.log_message(f"Output {self.name}: temperature probe {probe_name} reading {probe_temp:.1f}°C does not (yet) meet the switch-on condition; output must remain off.", "all")
+            return True, False
 
         return False, None
+
+    def _evaluate_dwell(self, on_key: str, off_key: str, permit_on: bool, force_off: bool, at_least_seconds: str | int | float | None) -> tuple[bool, bool]:
+        """Update dwell timers and report whether each condition has held long enough.
+
+        When ``at_least_seconds`` is unset or not positive the dwell gate is transparent:
+        the timers are cleared and both conditions report as immediately satisfied, so the
+        caller reproduces the original (un-gated) constraint behaviour.
+
+        Args:
+            on_key (str): Timer key for the permit-on condition.
+            off_key (str): Timer key for the force-off condition.
+            permit_on (bool): Whether the permit-on condition currently holds.
+            force_off (bool): Whether the force-off condition currently holds.
+            at_least_seconds (str | int | float | None): The configured dwell, if any.
+
+        Returns:
+            tuple[bool, bool]: ``(permit_on_held, force_off_held)``.
+        """
+        if isinstance(at_least_seconds, bool) or not isinstance(at_least_seconds, (int, float)) or at_least_seconds <= 0:
+            self._reset_dwell(on_key, off_key)
+            return permit_on, force_off
+
+        now = DateHelper.now()
+        return (
+            self._dwell_satisfied(on_key, permit_on, float(at_least_seconds), now),
+            self._dwell_satisfied(off_key, force_off, float(at_least_seconds), now),
+        )
+
+    def _dwell_satisfied(self, key: str, condition_true: bool, at_least_seconds: float, now: dt.datetime) -> bool:
+        """Track contiguous satisfaction of a dwell condition and report whether it has held long enough.
+
+        The stored "since" timestamp for ``key`` is set when the condition first becomes
+        true and cleared when it becomes false, so only an uninterrupted run counts.
+
+        Args:
+            key (str): The dwell timer key.
+            condition_true (bool): Whether the condition currently holds.
+            at_least_seconds (float): The required contiguous hold, in seconds.
+            now (dt.datetime): The current time.
+
+        Returns:
+            bool: True once the condition has been continuously true for at least
+            ``at_least_seconds``.
+        """
+        if not condition_true:
+            self._dwell_since[key] = None
+            return False
+        since = self._dwell_since.get(key)
+        if since is None:
+            since = now
+            self._dwell_since[key] = since
+        return (now - since).total_seconds() >= at_least_seconds
+
+    def _reset_dwell(self, *keys: str) -> None:
+        """Clear the dwell timers for the given keys (the conditions are not currently held).
+
+        Args:
+            *keys (str): The dwell timer keys to clear.
+        """
+        for key in keys:
+            self._dwell_since[key] = None

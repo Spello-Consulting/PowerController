@@ -1,11 +1,25 @@
-"""Rolling-average temperature readings for smart-device temperature probes.
+"""Rolling-median temperature readings for smart-device temperature probes.
 
 This module smooths the point-in-time temperature readings provided by the
 ``sc-smart-device`` package. A brief temperature spike on a probe can otherwise
 immediately flip an output (for example a roof probe spike turning a solar pump on).
 When a rolling window is configured via ``General.TempProbeAveragingWindow``, every
-consumer of probe temperature in the app reads the trailing average instead of the raw
-instantaneous value.
+consumer of probe temperature in the app reads the trailing **median** of the window
+instead of the raw instantaneous value.
+
+Robustness (Issue 129). The window value is deliberately resilient to transient bad
+readings, in layers:
+
+* Egregiously out-of-range readings are rejected at source by ``sc-smart-device`` when a
+  probe declares ``MinTemp``/``MaxTemp`` (sc-smart-device #7); a rejected reading arrives
+  as ``None`` with its ``LastReadingTime`` unchanged, so it is de-duplicated here and never
+  enters the window.
+* The window value is the **median**, not the mean, so a minority of in-range-but-wrong
+  samples cannot drag it across a constraint threshold.
+* Below ``General.TempProbeMinSamples`` in-window samples the value is treated as
+  **unavailable** (``None``) rather than trusting a thin window or falling back to a lone
+  raw reading. For a ``GreaterThan`` ("only run if hot") constraint this fails safe — the
+  output stays off — rather than acting on a single unsmoothed value.
 
 The averager's only data source is the temp-probe readings taken from the
 ``sc-smart-device`` ``SmartDeviceView`` snapshot; it is unrelated to the weather or UPS
@@ -15,6 +29,7 @@ on config change via :meth:`initialise`, tick once per main loop via :meth:`reco
 
 import datetime as dt
 from collections import deque
+from statistics import median
 
 from sc_foundation import DateHelper, SCConfigManager, SCLogger
 from sc_smart_device import SmartDeviceView
@@ -34,6 +49,7 @@ class TempProbeAverager:
         self.logger = logger
         self.enabled: bool = False
         self.window_seconds: int = 0
+        self.min_samples: int = 1
 
         # Per-probe rolling buffers of (recorded_at, temperature) samples, and the last
         # physical reading time seen for each probe (used to de-duplicate repeat ticks).
@@ -48,6 +64,10 @@ class TempProbeAverager:
         Averaging is enabled when ``General.TempProbeAveragingWindow`` is greater than
         zero; a value of ``0``, ``null`` or an absent key disables it and the point-in-time
         values are used instead.
+
+        ``General.TempProbeMinSamples`` (default ``1``, floored at ``1``) sets the minimum
+        number of in-window samples required before the median is trusted; below it the
+        probe reads as unavailable.
         """
         window = self.config.get("General", "TempProbeAveragingWindow", default=0) or 0
         try:
@@ -56,8 +76,14 @@ class TempProbeAverager:
             self.window_seconds = 0
         self.enabled = self.window_seconds > 0
 
+        min_samples = self.config.get("General", "TempProbeMinSamples", default=1)
+        try:
+            self.min_samples = max(1, int(min_samples))
+        except (ValueError, TypeError):
+            self.min_samples = 1
+
         if self.enabled:
-            self.logger.log_message(f"Temp probe averaging enabled with a {self.window_seconds} second rolling window.", "debug")
+            self.logger.log_message(f"Temp probe averaging enabled with a {self.window_seconds} second rolling window (median; min {self.min_samples} sample(s)).", "debug")
         else:
             # Disabled: drop any buffered samples so a later re-enable starts clean.
             self._samples.clear()
@@ -104,20 +130,27 @@ class TempProbeAverager:
             self._prune(buffer, now)
 
     def get_temperature(self, view: SmartDeviceView, probe_id: int) -> float | None:
-        """Return the probe temperature, averaged over the window when enabled.
+        """Return the probe temperature, as a rolling window median when enabled.
 
         This is the single accessor every consumer uses in place of
         ``view.get_temp_probe_temperature()``.
+
+        When averaging is disabled the raw point-in-time reading is returned. When enabled,
+        the **median** of the in-window samples is returned, but only once at least
+        ``self.min_samples`` samples are present; below that the probe reads as unavailable
+        (``None``). There is deliberately no fall-back to the raw instantaneous reading when
+        the window is thin, so a ``GreaterThan`` constraint fails safe rather than acting on
+        an unsmoothed value (Issue 129).
 
         Args:
             view (SmartDeviceView): The current smart-device snapshot.
             probe_id (int): The integer temperature probe ID.
 
         Returns:
-            float | None: The rolling-average temperature when averaging is enabled and
-            in-window samples exist; otherwise the point-in-time reading (which may be
-            ``None`` if the probe is unavailable). Non-``None`` values are rounded to 1
-            decimal place.
+            float | None: The rolling-window median when averaging is enabled and at least
+            ``self.min_samples`` in-window samples exist; the raw reading when averaging is
+            disabled; otherwise ``None`` (probe unavailable / window too thin to trust).
+            Non-``None`` values are rounded to 1 decimal place.
         """
         if not self.enabled:
             disabled_value: float | None = view.get_temp_probe_temperature(probe_id)
@@ -125,15 +158,45 @@ class TempProbeAverager:
 
         buffer = self._samples.get(probe_id)
         if buffer:
-            now = DateHelper.now()
-            self._prune(buffer, now)
+            self._prune(buffer, DateHelper.now())
             temps = [temp for _, temp in buffer]
-            if temps:
-                return round(sum(temps) / len(temps), 1)
+            if len(temps) >= self.min_samples:
+                # Median (not mean) so a minority of in-range-but-wrong samples that pass the
+                # source-level MinTemp/MaxTemp filter cannot drag the value over a threshold.
+                return round(median(temps), 1)
 
-        # Enabled but no in-window samples (probe unavailable or just started): fall back.
-        fallback_value: float | None = view.get_temp_probe_temperature(probe_id)
-        return round(fallback_value, 1) if fallback_value is not None else None
+        # Enabled but too few in-window samples to trust: fail safe as unavailable rather
+        # than falling back to a lone/raw point-in-time reading.
+        return None
+
+    def get_window_sample_stats(self, probe_id: int) -> tuple[int, float | None, float | None]:
+        """Return diagnostic stats for a probe's current in-window samples.
+
+        Intended for observability/logging (for example when an output changes state), so
+        the sample count and spread behind an averaged value are visible. Expired samples
+        are pruned first, so the stats match what :meth:`get_temperature` would average.
+
+        Args:
+            probe_id (int): The integer temperature probe ID.
+
+        Returns:
+            tuple[int, float | None, float | None]: ``(sample_count, minimum, maximum)`` for
+            the samples currently inside the averaging window. ``(0, None, None)`` when
+            averaging is disabled or there are no in-window samples. Non-``None`` values are
+            rounded to 1 decimal place.
+        """
+        if not self.enabled:
+            return 0, None, None
+
+        buffer = self._samples.get(probe_id)
+        if not buffer:
+            return 0, None, None
+
+        self._prune(buffer, DateHelper.now())
+        temps = [temp for _, temp in buffer]
+        if not temps:
+            return 0, None, None
+        return len(temps), round(min(temps), 1), round(max(temps), 1)
 
     def _prune(self, buffer: deque[tuple[dt.datetime, float]], now: dt.datetime) -> None:
         """Drop samples older than the configured window from the left of the buffer.

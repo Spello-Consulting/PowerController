@@ -1,0 +1,272 @@
+"""Tests for OutputConstraint.describe_temp_probe_readings — debug-level diagnostic (Issue 128).
+
+Strategy:
+  - Build a real SmartDeviceView with named temp probes so OutputConstraint resolves the
+    configured probe names to IDs exactly as it does in production.
+  - Use a real TempProbeAverager with a controllable clock so sample counts and window
+    spread in the diagnostic string are deterministic.
+"""
+
+import datetime as dt
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+import temp_probe_averager as tpa_module
+from output_constraint import OutputConstraint
+from sc_smart_device import SmartDeviceStatus, SmartDeviceView
+from temp_probe_averager import TempProbeAverager
+
+ROOF_ID = 1
+POOL_ID = 2
+OUTPUT_ID = 10
+
+
+def _make_logger():
+    m = MagicMock()
+    m.log_message = MagicMock()
+    return m
+
+
+def _make_config(window):
+    cfg = MagicMock()
+
+    def _get(*keys, default=None):
+        if keys == ("General", "TempProbeAveragingWindow"):
+            return window
+        return default
+
+    cfg.get.side_effect = _get
+    return cfg
+
+
+def _make_view(roof_temp, pool_temp, reading_time=None, output_state=False):
+    status = SmartDeviceStatus(
+        devices=[{"ID": 1, "Name": "Dev", "Online": True, "ExpectOffline": False, "Temperature": None}],
+        outputs=[{"ID": OUTPUT_ID, "Name": "Solar Pump Output", "DeviceID": 1, "State": output_state}],
+        inputs=[],
+        meters=[],
+        temp_probes=[
+            {"ID": ROOF_ID, "Name": "Temp Roof", "DeviceID": 1, "Temperature": roof_temp, "LastReadingTime": reading_time},
+            {"ID": POOL_ID, "Name": "Temp Pool Water", "DeviceID": 1, "Temperature": pool_temp, "LastReadingTime": reading_time},
+        ],
+    )
+    return SmartDeviceView(snapshot=status)
+
+
+class _Clock:
+    def __init__(self, start: dt.datetime):
+        self.current = start
+
+    def now(self, tzinfo=None):  # noqa: ARG002 - matches DateHelper.now signature
+        return self.current
+
+    def advance(self, seconds: float) -> None:
+        self.current += dt.timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = _Clock(dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt.timezone.utc))
+    monkeypatch.setattr(tpa_module.DateHelper, "now", c.now)
+    return c
+
+
+def _reading_time(clock, offset_seconds=0):
+    return clock.current + dt.timedelta(seconds=offset_seconds)
+
+
+def _make_constraint(averager, view, temp_probe_constraints):
+    output_config = {
+        "Name": "Solar Pump",
+        "TempProbeConstraints": temp_probe_constraints,
+    }
+    return OutputConstraint(
+        output_config=output_config,
+        name="Solar Pump",
+        logger=_make_logger(),
+        ups_integration=None,
+        weather_integration=None,
+        device_output_id=OUTPUT_ID,
+        view=view,
+        temp_probe_averager=averager,
+    )
+
+
+# Averaging disabled -> get_temperature returns the raw point-in-time reading, so the view's
+# probe temperature directly drives the constraint decision in these tests.
+def _raw_averager():
+    return TempProbeAverager(_make_config(0), _make_logger())
+
+
+_ROOF_GT = [{"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0, "FallBackTemp": 33.0}]
+_ROOF_GT_NO_FB = [{"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0}]
+_POOL_LT = [{"TempProbe": "Temp Pool Water", "Condition": "LessThan", "Temperature": 31.0}]
+
+
+_ROOF_AND_POOL = [
+    {"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0, "FallBackTemp": 33.0},
+    {"TempProbe": "Temp Pool Water", "Condition": "LessThan", "Temperature": 31.0},
+]
+
+
+class TestDescribeTempProbeReadings:
+    def test_no_constraints_returns_none(self, clock):  # noqa: ARG002
+        averager = TempProbeAverager(_make_config(60), _make_logger())
+        view = _make_view(20.0, 25.0)
+        constraint = _make_constraint(averager, view, [])
+        assert constraint.describe_temp_probe_readings(view) is None
+
+    def test_summary_includes_both_probes(self, clock):  # noqa: ARG002
+        averager = TempProbeAverager(_make_config(300), _make_logger())
+        view = _make_view(20.0, 25.0, reading_time=None)
+        constraint = _make_constraint(averager, view, _ROOF_AND_POOL)
+        summary = constraint.describe_temp_probe_readings(view)
+        assert summary is not None
+        assert "Temp Roof" in summary
+        assert "Temp Pool Water" in summary
+        assert "GreaterThan 37.0" in summary
+        assert "LessThan 31.0" in summary
+
+    def test_summary_reports_average_and_sample_count(self, clock):
+        averager = TempProbeAverager(_make_config(300), _make_logger())
+        view = None
+        for roof in (10.0, 20.0, 30.0):
+            clock.advance(10)
+            view = _make_view(roof, 25.0, reading_time=_reading_time(clock))
+            averager.record(view)
+        constraint = _make_constraint(averager, view, _ROOF_AND_POOL)
+        summary = constraint.describe_temp_probe_readings(view)
+        assert summary is not None
+        # Averaged roof = mean(10,20,30) = 20.0 over 3 samples, raw = last reading (30.0).
+        assert "avg=20.0°C" in summary
+        assert "raw=30.0°C" in summary
+        assert "samples=3" in summary
+        assert "window=10.0–30.0°C" in summary
+
+    def test_summary_handles_unavailable_probe(self, clock):  # noqa: ARG002
+        averager = TempProbeAverager(_make_config(300), _make_logger())
+        view = _make_view(None, 25.0, reading_time=None)
+        constraint = _make_constraint(averager, view, _ROOF_AND_POOL)
+        summary = constraint.describe_temp_probe_readings(view)
+        assert summary is not None
+        assert "Temp Roof" in summary
+        assert "avg=N/A" in summary
+
+
+class TestConstraintDecisionsNoDwell:
+    """Equivalence guard: without AtLeastSeconds the refactored logic matches the original."""
+
+    def _constraint(self, config):
+        return _make_constraint(_raw_averager(), _make_view(35.0, 25.0), config)
+
+    # GreaterThan with fallback (roof: on >=37, off <33, band 33..37) -------------------
+    def test_gt_off_hot_permits_on(self):
+        c = self._constraint(_ROOF_GT)
+        assert c.are_there_temp_probe_constraints(_make_view(40.0, 25.0, output_state=False), True) == (False, None)
+
+    def test_gt_off_band_stays_off(self):
+        c = self._constraint(_ROOF_GT)
+        assert c.are_there_temp_probe_constraints(_make_view(35.0, 25.0, output_state=False), True) == (True, False)
+
+    def test_gt_off_cold_stays_off(self):
+        c = self._constraint(_ROOF_GT)
+        assert c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=False), True) == (True, False)
+
+    def test_gt_on_hot_stays_on(self):
+        c = self._constraint(_ROOF_GT)
+        assert c.are_there_temp_probe_constraints(_make_view(40.0, 25.0, output_state=True), False) == (False, None)
+
+    def test_gt_on_band_stays_on(self):
+        c = self._constraint(_ROOF_GT)
+        assert c.are_there_temp_probe_constraints(_make_view(35.0, 25.0, output_state=True), False) == (False, None)
+
+    def test_gt_on_cold_forces_off(self):
+        c = self._constraint(_ROOF_GT)
+        assert c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=True), False) == (True, False)
+
+    def test_gt_none_reading_stays_off(self):
+        c = self._constraint(_ROOF_GT)
+        assert c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=False), True) == (True, False)
+
+    # GreaterThan without fallback (off <37) --------------------------------------------
+    def test_gt_no_fallback_on_below_set_forces_off(self):
+        c = self._constraint(_ROOF_GT_NO_FB)
+        assert c.are_there_temp_probe_constraints(_make_view(35.0, 25.0, output_state=True), False) == (True, False)
+
+    def test_gt_no_fallback_on_hot_stays_on(self):
+        c = self._constraint(_ROOF_GT_NO_FB)
+        assert c.are_there_temp_probe_constraints(_make_view(40.0, 25.0, output_state=True), False) == (False, None)
+
+    # LessThan without fallback (pool: on <=31, off >31) --------------------------------
+    def test_lt_off_cool_permits_on(self):
+        c = self._constraint(_POOL_LT)
+        assert c.are_there_temp_probe_constraints(_make_view(25.0, 25.0, output_state=False), True) == (False, None)
+
+    def test_lt_off_hot_stays_off(self):
+        c = self._constraint(_POOL_LT)
+        assert c.are_there_temp_probe_constraints(_make_view(25.0, 35.0, output_state=False), True) == (True, False)
+
+    def test_lt_on_hot_forces_off(self):
+        c = self._constraint(_POOL_LT)
+        assert c.are_there_temp_probe_constraints(_make_view(25.0, 35.0, output_state=True), False) == (True, False)
+
+    def test_lt_none_reading_ignored(self):
+        c = self._constraint(_POOL_LT)
+        assert c.are_there_temp_probe_constraints(_make_view(25.0, None, output_state=False), True) == (False, None)
+
+
+_ROOF_GT_DWELL = [{"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0, "FallBackTemp": 33.0, "AtLeastSeconds": 60}]
+
+
+class TestConstraintDwell:
+    """Issue 127: AtLeastSeconds requires the switch condition to hold contiguously."""
+
+    def _constraint(self):
+        return _make_constraint(_raw_averager(), _make_view(35.0, 25.0), _ROOF_GT_DWELL)
+
+    def test_invalid_at_least_seconds_rejected(self, clock):  # noqa: ARG002
+        bad = [{"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0, "AtLeastSeconds": -5}]
+        with pytest.raises(RuntimeError):
+            _make_constraint(_raw_averager(), _make_view(35.0, 25.0), bad)
+
+    def test_turn_on_blocked_until_hot_held(self, clock):
+        c = self._constraint()
+        # Hot, but not yet held for 60s -> stays off.
+        assert c.are_there_temp_probe_constraints(_make_view(40.0, 25.0, output_state=False), True) == (True, False)
+        clock.advance(30)
+        assert c.are_there_temp_probe_constraints(_make_view(40.0, 25.0, output_state=False), True) == (True, False)
+        clock.advance(31)  # total 61s hot -> permitted on
+        assert c.are_there_temp_probe_constraints(_make_view(40.0, 25.0, output_state=False), True) == (False, None)
+
+    def test_turn_on_timer_resets_when_hot_interrupted(self, clock):
+        c = self._constraint()
+        c.are_there_temp_probe_constraints(_make_view(40.0, 25.0, output_state=False), True)
+        clock.advance(40)
+        # Drops into the band (not hot) -> contiguous run broken, timer reset.
+        c.are_there_temp_probe_constraints(_make_view(35.0, 25.0, output_state=False), True)
+        clock.advance(40)
+        # Hot again but only 40s contiguous -> still blocked.
+        assert c.are_there_temp_probe_constraints(_make_view(40.0, 25.0, output_state=False), True) == (True, False)
+
+    def test_turn_off_blocked_until_cold_held(self, clock):
+        c = self._constraint()
+        # ON and cold, but not yet held -> stays on.
+        assert c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=True), False) == (False, None)
+        clock.advance(61)
+        assert c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=True), False) == (True, False)
+
+    def test_turn_off_timer_resets_when_cold_interrupted(self, clock):
+        c = self._constraint()
+        c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=True), False)
+        clock.advance(40)
+        # Back into the band -> cold run broken.
+        c.are_there_temp_probe_constraints(_make_view(35.0, 25.0, output_state=True), False)
+        clock.advance(40)
+        assert c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=True), False) == (False, None)

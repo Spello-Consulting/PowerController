@@ -748,6 +748,14 @@ class OutputManager:  # noqa: PLR0904
                                                         on_complete=on_complete)
             if new_output_state != is_device_output_on:
                 self.print_to_console(f"Output {self.name} requesting action {action.type.value} because {action.reason.value}.")
+                # Issue 128: surface the temp-probe constraint readings behind this state
+                # change at debug level (the per-tick trace is logged at "all", which
+                # production log levels suppress). Captures what the averager held at the
+                # moment an output switched on or off.
+                if self.output_constraint:
+                    temp_probe_readings = self.output_constraint.describe_temp_probe_readings(view)
+                    if temp_probe_readings:
+                        self.logger.log_message(f"Output {self.name} temp-probe readings at state change to {'ON' if new_output_state else 'OFF'}: {temp_probe_readings}", "debug")
             else:
                 self.logger.log_message(f"No action required for output {self.name}. Current state is {'ON' if is_device_output_on else 'OFF'}", "all")
             return action
