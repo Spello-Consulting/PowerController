@@ -35,8 +35,8 @@ def _make_logger():
     return m
 
 
-def _make_config(window, min_samples=None):
-    """Build a mock SCConfigManager returning the supplied averaging window / min samples."""
+def _make_config(window, min_samples=None, polling=None):
+    """Build a mock SCConfigManager returning the supplied averaging window / min samples / poll."""
     cfg = MagicMock()
 
     def _get(*keys, default=None):
@@ -44,10 +44,17 @@ def _make_config(window, min_samples=None):
             return window
         if keys == ("General", "TempProbeMinSamples"):
             return min_samples if min_samples is not None else default
+        if keys == ("General", "PollingInterval"):
+            return polling if polling is not None else default
         return default
 
     cfg.get.side_effect = _get
     return cfg
+
+
+def _warnings(logger):
+    """Return the messages logged at 'warning' level on a mock logger."""
+    return [call.args[0] for call in logger.log_message.call_args_list if len(call.args) >= 2 and call.args[1] == "warning"]
 
 
 def _make_view(temperature, reading_time=None, probe_id=PROBE_ID):
@@ -312,3 +319,42 @@ class TestReinitialise:
         avg.initialise()
         assert avg.enabled is False
         assert avg._samples == {}
+
+
+class TestMinSamplesReachabilityWarning:
+    """Startup guard: warn when TempProbeMinSamples can never be met for the window/poll rate."""
+
+    def test_warns_when_min_samples_unreachable(self):
+        # 60s window at a 10s poll holds at most 60//10 + 1 = 7 samples, so 20 is unreachable.
+        logger = _make_logger()
+        TempProbeAverager(_make_config(60, min_samples=20, polling=10), logger)
+        warnings = _warnings(logger)
+        assert any("TempProbeMinSamples" in w for w in warnings)
+        msg = next(w for w in warnings if "TempProbeMinSamples" in w)
+        assert "7 sample" in msg  # the computed ceiling
+        assert "200s" in msg  # suggested window = min_samples * polling
+
+    def test_no_warning_when_reachable(self):
+        # 300s window at a 10s poll holds ~31 samples, so 20 is comfortably reachable.
+        logger = _make_logger()
+        TempProbeAverager(_make_config(300, min_samples=20, polling=10), logger)
+        assert not any("TempProbeMinSamples" in w for w in _warnings(logger))
+
+    def test_no_warning_at_boundary(self):
+        # min_samples exactly equal to the ceiling (7) is reachable -> no warning.
+        logger = _make_logger()
+        TempProbeAverager(_make_config(60, min_samples=7, polling=10), logger)
+        assert not any("TempProbeMinSamples" in w for w in _warnings(logger))
+
+    def test_no_warning_when_averaging_disabled(self):
+        # Window 0 disables averaging entirely; min_samples is irrelevant, so no warning.
+        logger = _make_logger()
+        TempProbeAverager(_make_config(0, min_samples=20, polling=10), logger)
+        assert not any("TempProbeMinSamples" in w for w in _warnings(logger))
+
+    def test_uses_default_poll_interval_when_unset(self):
+        # PollingInterval unset -> default 30s; 60s window holds 60//30 + 1 = 3, so 20 warns.
+        logger = _make_logger()
+        TempProbeAverager(_make_config(60, min_samples=20), logger)
+        warnings = _warnings(logger)
+        assert any("TempProbeMinSamples" in w and "30s PollingInterval" in w for w in warnings)

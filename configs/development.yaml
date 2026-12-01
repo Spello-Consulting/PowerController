@@ -8,8 +8,8 @@ General:
   DefaultPrice: 32.0
   CurrencySymbol: €
   SubunitSymbol: ¢
-  TempProbeAveragingWindow: 30
-
+  TempProbeAveragingWindow: 90
+  TempProbeMinSamples: 4
  
 Website:
   HostingIP: 0.0.0.0

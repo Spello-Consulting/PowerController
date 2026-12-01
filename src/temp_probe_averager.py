@@ -84,11 +84,42 @@ class TempProbeAverager:
 
         if self.enabled:
             self.logger.log_message(f"Temp probe averaging enabled with a {self.window_seconds} second rolling window (median; min {self.min_samples} sample(s)).", "debug")
+            self._warn_if_min_samples_unreachable()
         else:
             # Disabled: drop any buffered samples so a later re-enable starts clean.
             self._samples.clear()
             self._last_reading_time.clear()
             self.logger.log_message("Temp probe averaging disabled; using point-in-time readings.", "debug")
+
+    def _warn_if_min_samples_unreachable(self) -> None:
+        """Warn when ``TempProbeMinSamples`` can never be met for the window and poll rate.
+
+        A sample is appended at most once per main-loop tick (every ``PollingInterval``
+        seconds) and samples older than the window are pruned, so the window can hold at most
+        ``floor(window / polling) + 1`` samples. When ``TempProbeMinSamples`` exceeds that, no
+        probe ever reaches the threshold in :meth:`get_temperature` and every probe reads as
+        permanently unavailable - a ``GreaterThan`` constraint would keep its output off and a
+        ``LessThan`` gate would be silently ignored. This is a configuration mistake the app
+        cannot otherwise surface, so it is logged at startup.
+        """
+        polling = int(self.config.get("General", "PollingInterval", default=30) or 30)
+        if polling <= 0:
+            return  # Cannot reason about the sample rate; nothing useful to warn.
+
+        max_reachable = self.window_seconds // polling + 1
+        if self.min_samples <= max_reachable:
+            return
+
+        needed_window = self.min_samples * polling
+        self.logger.log_message(
+            f"TempProbeMinSamples ({self.min_samples}) can never be reached: a "
+            f"{self.window_seconds}s averaging window at a {polling}s PollingInterval holds at "
+            f"most {max_reachable} sample(s), so every temp probe will read as unavailable "
+            f"(outputs with a GreaterThan constraint stay off; LessThan gates are ignored). "
+            f"Lower TempProbeMinSamples to {max_reachable} or less, or widen "
+            f"TempProbeAveragingWindow to at least {needed_window}s.",
+            "warning",
+        )
 
     def record(self, view: SmartDeviceView) -> None:
         """Record the current reading for each probe in the snapshot.

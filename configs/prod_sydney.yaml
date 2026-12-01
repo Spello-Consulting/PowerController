@@ -9,8 +9,8 @@ General:
   PrintToConsole: False
   # A default price to use if the Amber API is not available and there is no schedule price defined
   DefaultPrice: 32.0
-  TempProbeAveragingWindow: 60
-  TempProbeMinSamples: 20
+  TempProbeAveragingWindow: 90
+  TempProbeMinSamples: 4
   
 
 Website:
