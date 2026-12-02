@@ -104,6 +104,17 @@ ORDER BY charging_process_id, bucket_start;
 """
 
 
+# Latest-data query: the most recent row across the live tables that TeslaMate writes on
+# every poll. Used to gauge whether TeslaMate is still collecting data at all, independent
+# of charging activity.
+LATEST_DATA_QUERY = """
+SELECT greatest(
+    (SELECT max(date)       FROM positions),
+    (SELECT max(start_date) FROM states)
+) AS latest;
+"""
+
+
 class TeslaMateDb:
     def __init__(self, cfg: DbConfig):
         self.cfg = cfg
@@ -227,6 +238,38 @@ class TeslaMateDb:
                 (charging_process_id, bucket_start, bucket_end, kwh_added)
             )
         return return_rows
+
+    def get_latest_data_timestamp(self, convert_to_local: bool = True) -> dt.datetime | None:
+        """Return the most recent data timestamp across the live TeslaMate tables.
+
+        Looks at the newest row in ``positions`` and ``states`` to gauge whether TeslaMate is
+        still collecting data at all, independent of charging activity. Used for data-health
+        monitoring.
+
+        Args:
+            convert_to_local: Whether to convert the returned datetime to the local timezone.
+
+        Raises:
+            ConnectionError: If unable to connect to the TeslaMate database.
+
+        Returns:
+            dt.datetime | None: The most recent data timestamp (timezone-aware when
+            ``convert_to_local`` is True), or None if the database holds no such data yet.
+        """
+        try:
+            with self.connect() as conn, conn.cursor() as cur:
+                cur.execute(LATEST_DATA_QUERY)
+                row = cur.fetchone()
+        except (ConnectionError, psycopg.OperationalError) as e:
+            error_msg = f"Could not connect to TeslaMate database: {e}"
+            raise ConnectionError(error_msg) from e
+
+        latest = row[0] if row else None
+        if latest is None:
+            return None
+        if convert_to_local:
+            latest = self._convert_dt_to_local(latest)
+        return latest
 
     def _convert_dt_to_local(self, obj: Any) -> Any:  # noqa: PLR6301
         local_tz = dt.datetime.now().astimezone().tzinfo

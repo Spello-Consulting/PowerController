@@ -52,6 +52,7 @@ try:
     from teslamate import (
         TESLAMATE_AVAILABLE,
         get_charging_data_as_dict,
+        get_latest_teslamate_timestamp,
         merge_bucket_dict_records,
         merge_session_dict_records,
     )
@@ -146,6 +147,11 @@ class PowerController:
         self.save_tesla_raw_data: bool = False
         self.tesla_last_import_query: dt.datetime | None = None
         self.tesla_charge_data_days_of_history: int = 14    # This will be the max of all the configured teslamate outputs
+
+        # TeslaMate data-health alerting (issue #131)
+        self.tesla_health_alert_enabled: bool = False
+        self.tesla_max_data_age_hours: int = 36
+        self.tesla_last_health_check: dt.datetime | None = None
         self.tesla_charge_data: dict = {
             "last_import": None,
             "sessions": [],
@@ -486,7 +492,9 @@ class PowerController:
         self.save_tesla_raw_data = False
         self.tesla_import_enabled = TESLAMATE_AVAILABLE and bool(self.config.get("TeslaMate", "Enable", default=False))
         if self.tesla_import_enabled:
-            self.save_tesla_raw_data: bool = bool(self.config.get("Failed to import TeslaMate charging", "SaveRawData", default=False))
+            self.save_tesla_raw_data: bool = bool(self.config.get("TeslaMate", "SaveRawData", default=False))
+            self.tesla_health_alert_enabled = bool(self.config.get("TeslaMate", "DataHealthAlertEnable", default=True))
+            self.tesla_max_data_age_hours = int(self.config.get("TeslaMate", "MaxDataAgeHours", default=36) or 36)  # pyright: ignore[reportArgumentType]
         # Get tesla data from saved state
         if self.tesla_import_enabled and saved_state and saved_state.get("TeslaChargeData", {}) is not None:
             self.tesla_charge_data["last_import"] = saved_state.get("TeslaChargeData", {}).get("last_import", None)
@@ -653,6 +661,9 @@ class PowerController:
 
         # Import the latest TeslaMate charging data if needed
         self._import_teslamate_charging_data_if_needed()
+
+        # Check that TeslaMate is still collecting data and alert if not
+        self._check_teslamate_data_health()
 
         # Calculate the running totals for each output
         self._calculate_running_totals(view, is_new_day=is_new_day)
@@ -1484,6 +1495,51 @@ class PowerController:
         else:
             self.logger.log_message("Successfully imported TeslaMate charging data.", "debug")
             self.tesla_last_import_query = DateHelper.now()
+
+    def _check_teslamate_data_health(self) -> None:
+        """Check that TeslaMate is still collecting data and raise a notifiable issue if not.
+
+        Two independent failure modes are tracked, each of which emails a warning after the
+        configured delay and an automatic recovery notice when it clears:
+
+        - ``Database unreachable``: the TeslaMate database cannot be reached.
+        - ``Stale data``: the database is reachable, but the newest ``positions``/``states`` row
+          is older than ``MaxDataAgeHours`` (the integration has likely lost its connection to
+          the vehicle).
+
+        Overall data freshness (positions/states) is used rather than charging activity, which is
+        intermittent by nature. Does nothing when the TeslaMate integration or the health alert is
+        disabled, and never treats an empty database (fresh install) as stale.
+        """
+        if not self.tesla_import_enabled or not self.tesla_health_alert_enabled:
+            return
+
+        query_interval_mins = int(self.config.get("TeslaMate", "RefreshInterval", default=120) or 120)  # pyright: ignore[reportArgumentType]
+        if self.tesla_last_health_check and (DateHelper.now() - self.tesla_last_health_check) < dt.timedelta(minutes=query_interval_mins):
+            return  # Not time to check yet
+        self.tesla_last_health_check = DateHelper.now()
+
+        entity = "TeslaMate integration"
+        send_delay_secs = (self.report_critical_errors_delay or 0) * 60
+
+        try:
+            latest = get_latest_teslamate_timestamp(self.config, convert_to_local=True)
+        except ConnectionError as e:
+            self.logger.report_notifiable_issue(entity=entity, issue_type="Database unreachable", send_delay=send_delay_secs, message=f"Cannot connect to the TeslaMate database: {e}")  # pyright: ignore[reportArgumentType]
+            return
+
+        # Database reachable: clear any previously-raised unreachable alert.
+        self.logger.clear_notifiable_issue(entity=entity, issue_type="Database unreachable")
+
+        if latest is None:
+            return  # No position/state data yet (fresh install) - not treated as stale.
+
+        data_age = DateHelper.now() - latest
+        if data_age > dt.timedelta(hours=self.tesla_max_data_age_hours):
+            age_hours = data_age.total_seconds() / 3600
+            self.logger.report_notifiable_issue(entity=entity, issue_type="Stale data", send_delay=send_delay_secs, message=f"No new TeslaMate data for {age_hours:.1f} hours (latest {latest:%Y-%m-%d %H:%M}, threshold {self.tesla_max_data_age_hours} hours). The TeslaMate integration may have lost its connection to the vehicle.")  # pyright: ignore[reportArgumentType]
+        else:
+            self.logger.clear_notifiable_issue(entity=entity, issue_type="Stale data")
 
     def _log_temp_probes(self, view: SmartDeviceView):  # noqa: PLR0912, PLR0914, PLR0915
         """Log the temperature probes if enabled."""

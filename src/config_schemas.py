@@ -368,6 +368,8 @@ class ConfigSchema:
                     "DBPassword": {"type": "string", "required": False, "nullable": True},
                     "GeofenceName": {"type": "string", "required": False, "nullable": True},
                     "SaveRawData": {"type": "boolean", "required": False, "nullable": True},
+                    "DataHealthAlertEnable": {"type": "boolean", "required": False, "nullable": True},
+                    "MaxDataAgeHours": {"type": "number", "required": False, "nullable": True, "min": 1, "max": 2160},
                 },
             },
             "UPSIntegration": {

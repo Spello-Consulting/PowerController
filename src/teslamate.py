@@ -146,6 +146,36 @@ def get_charging_data_as_dict(config: SCConfigManager, start_date: dt.date, conv
         return return_dict
 
 
+def get_latest_teslamate_timestamp(config: SCConfigManager, convert_to_local: bool = True) -> dt.datetime | None:
+    """Return the most recent TeslaMate data timestamp (from positions/states), or None.
+
+    Used for data-health monitoring: gauges whether TeslaMate is still collecting data,
+    independent of charging activity.
+
+    Args:
+        config: The SCConfigManager instance with TeslaMate config.
+        convert_to_local: Whether to convert the returned datetime to the local timezone.
+
+    Raises:
+        ConnectionError: If unable to connect to the TeslaMate database.
+
+    Returns:
+        dt.datetime | None: The most recent data timestamp, or None if TeslaMate is
+        unavailable / not enabled, or the database holds no such data yet.
+    """
+    if not TESLAMATE_AVAILABLE:
+        return None
+    cfg = DbConfig(config)
+    if not cfg.enabled:
+        return None  # Skip if not enabled
+    db = TeslaMateDb(cfg)
+
+    try:
+        return db.get_latest_data_timestamp(convert_to_local=convert_to_local)
+    except ConnectionError as e:
+        raise ConnectionError(e) from e
+
+
 def merge_session_dict_records(existing_sessions: list[dict], new_sessions: list[dict]) -> list[dict]:
     # Merge sessions by session id (replace existing, append new)
 

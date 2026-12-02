@@ -19,3 +19,26 @@ If you want to limit data imports to home charging, first set a geofence name in
 | DatabaseName | The name of the TeslaMate database (or use the TESLAMATE_DB_NAME environment variable). | 
 | DBUsername | The username to connect to the TeslaMate database (or use the TESLAMATE_DB_USER environment variable). | 
 | DBPassword |  The password to connect to the TeslaMate database (or use the TESLAMATE_DB_PASSWORD environment variable). | 
+| DataHealthAlertEnable | Set to True (the default) to email a warning when TeslaMate stops collecting data, and an automatic recovery notice when it resumes. Set to False to disable these alerts. | 
+| MaxDataAgeHours | How old (in hours) the newest TeslaMate data may be before it is considered stale and a warning is sent. Default 36. | 
+
+## Data-health alerting
+
+TeslaMate is a live logger: it only records vehicle data while it is running and connected to
+the Tesla API. If it silently loses that connection (for example, an expired token or an API
+change), PowerController would otherwise keep importing progressively staler data with no
+indication that anything is wrong.
+
+When `DataHealthAlertEnable` is on, PowerController monitors two things on each refresh and raises
+an email alert (and a matching recovery email once resolved):
+
+- **Database unreachable** — the TeslaMate database cannot be reached.
+- **Stale data** — the database is reachable but no new data has arrived for more than
+  `MaxDataAgeHours`, which usually means TeslaMate has lost its connection to the vehicle.
+
+Freshness is judged on TeslaMate's overall activity (the newest `positions`/`states` record), not
+on charging sessions, so normal gaps between charges never trigger a false alarm.
+
+These alerts use the same notification mechanism as other critical warnings, so they require a
+configured email sender and honour the `General > ReportCriticalErrorsDelay` setting (the delay
+before a warning email is sent).

@@ -494,7 +494,8 @@ TeslaMate:
   DBUsername: teslamate  # The username to connect to the TeslaMate database (or use the TESLAMATE_DB_USER environment variable)
   GeofenceName: Home     # Optionally, only query the charging data within this geofence name. Leave blank to disable.
   SaveRawData: True    # Save the raw imported TeslaMate data the system state file for debugging. Set to False (the default) to reduce file size.
-
+  DataHealthAlertEnable: True
+  MaxDataAgeHours: 36
 
 TempProbeLogging:
     Enable: True
