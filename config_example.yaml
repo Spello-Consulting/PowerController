@@ -406,3 +406,5 @@ TeslaMate:
   DatabaseName: teslamate # The name of the TeslaMate database (or use the TESLAMATE_DB_NAME environment variable)
   DBUsername: teslamate   # The username to connect to the TeslaMate database (or use the TESLAMATE_DB_USER environment variable)
   DBPassword: <Your password here>  # The password to connect to the TeslaMate database (or use the TESLAMATE_DB_PASSWORD environment variable)
+  DataHealthAlertEnable: True  # Email a warning if TeslaMate stops collecting data (and a recovery when it resumes). Default True.
+  MaxDataAgeHours: 36     # Consider TeslaMate data stale if no new data has arrived for this many hours. Default 36.
