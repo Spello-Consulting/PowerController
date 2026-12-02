@@ -11,6 +11,7 @@ General:
   TempProbeAveragingWindow: 90
   TempProbeMinSamples: 4
  
+
 Website:
   HostingIP: 0.0.0.0
   Port: 8080
@@ -24,7 +25,6 @@ HeartbeatMonitor:
   WebsiteURL: https://sydneyapp.desmana-eagle.ts.net:8444/ping/dxtpntnko7fudiehq7rjug/development-testing
   HeartbeatTimeout: 5
   Frequency: 20
-
 
 
 AmberAPI:
@@ -83,6 +83,15 @@ Outputs:
     MaxShortfallHours: 0
     MaxBestPrice: 25.0
     MaxPriorityPrice: 30.0
+  - Name: Tesla
+    Type: teslamate
+    CarID: 1
+    DaysOfHistory: 14
+    AmberChannel: general
+    Schedule: General
+    HideFromWebApp: False
+    HideFromViewerApp: False
+
 
 Location:
   Timezone: Australia/Sydney
@@ -185,3 +194,16 @@ TempProbeLogging:
             - Temp Air
             - Temp Roof
           DaysToShow: 10
+
+
+TeslaMate:
+  Enable: True
+  RefreshInterval: 1    # How often to refresh the TeslaMate data (in minutes). 
+  Host: 192.168.86.36   # The host address of the TeslaMate database (or use the TESLAMATE_DB_HOST environment variable)
+  Port: 5432            # The port number of the TeslaMate database (or use the TESLAMATE_DB_PORT environment variable)
+  DatabaseName: teslamate # The name of the TeslaMate database (or use the TESLAMATE_DB_NAME environment variable)
+  DBUsername: teslamate  # The username to connect to the TeslaMate database (or use the TESLAMATE_DB_USER environment variable)
+  GeofenceName: Home     # Optionally, only query the charging data within this geofence name. Leave blank to disable.
+  SaveRawData: True    # Save the raw imported TeslaMate data the system state file for debugging. Set to False (the default) to reduce file size.
+  DataHealthAlertEnable: True
+  MaxDataAgeHours: 1
