@@ -492,7 +492,7 @@ class PowerController:
         self.save_tesla_raw_data = False
         self.tesla_import_enabled = TESLAMATE_AVAILABLE and bool(self.config.get("TeslaMate", "Enable", default=False))
         if self.tesla_import_enabled:
-            self.save_tesla_raw_data: bool = bool(self.config.get("Failed to import TeslaMate charging", "SaveRawData", default=False))
+            self.save_tesla_raw_data: bool = bool(self.config.get("TeslaMate", "SaveRawData", default=False))
             self.tesla_health_alert_enabled = bool(self.config.get("TeslaMate", "DataHealthAlertEnable", default=True))
             self.tesla_max_data_age_hours = int(self.config.get("TeslaMate", "MaxDataAgeHours", default=36) or 36)  # pyright: ignore[reportArgumentType]
         # Get tesla data from saved state
