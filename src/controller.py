@@ -1541,6 +1541,31 @@ class PowerController:
         else:
             self.logger.clear_notifiable_issue(entity=entity, issue_type="Stale data")
 
+    def _apply_last_reading_grace(self, temperature: float | None, valid_time: dt.datetime | None, current_time: dt.datetime) -> float | None:
+        """Invalidate a last-valid temperature once it is older than the configured grace.
+
+        Both temp-probe logging and the Data API report a probe's last valid averaged
+        reading (Issue 133), and both must stop reporting it once it is older than
+        ``TempProbeLogging.LastReadingWithinMinutes`` so the live value, the logged history
+        and the Data API agree. A ``LastReadingWithinMinutes`` of 0 (or unset) disables the
+        grace and the reading is kept indefinitely.
+
+        Args:
+            temperature (float | None): The last valid temperature, or None.
+            valid_time (dt.datetime | None): When that reading was last established, or None.
+            current_time (dt.datetime): The current time to measure the age against.
+
+        Returns:
+            float | None: ``temperature`` while still within the grace period (or when the
+            grace is disabled, or there is no reading/timestamp to age), otherwise ``None``.
+        """
+        if temperature is None or valid_time is None:
+            return temperature
+        last_reading_within_minutes = int(self.temp_probe_logging.get("last_reading_within_minutes", 0) or 0)  # pyright: ignore[reportArgumentType]
+        if last_reading_within_minutes > 0 and (current_time - valid_time).total_seconds() / 60.0 > last_reading_within_minutes:
+            return None
+        return temperature
+
     def _log_temp_probes(self, view: SmartDeviceView):  # noqa: PLR0912, PLR0914, PLR0915
         """Log the temperature probes if enabled."""
         if not self.temp_probe_logging.get("enabled"):
@@ -1557,17 +1582,11 @@ class PowerController:
             # Use the last valid averaged reading (Issue 133): a probe whose output has
             # switched off stops delivering fresh readings and its live window drains within
             # minutes, but we want to keep logging its last good value until the
-            # LastReadingWithinMinutes grace period below expires. valid_time is when that
-            # reading was last established, which the grace check is measured against.
+            # LastReadingWithinMinutes grace period expires. valid_time is when that reading
+            # was last established, which the grace check is measured against.
             temperature, valid_time = self.temp_probe_averager.get_last_valid_temperature(view, probe_id)
             last_reading_time = view.get_temp_probe_reading_time(probe_id)
-
-            # Check if we need to skip this reading based on how long ago it was last valid
-            last_reading_within_minutes = int(self.temp_probe_logging.get("last_reading_within_minutes", 0) or 0)  # pyright: ignore[reportArgumentType]
-            if last_reading_within_minutes > 0 and valid_time:
-                minutes_since_last_reading = (current_time - valid_time).total_seconds() / 60.0
-                if minutes_since_last_reading > last_reading_within_minutes:
-                    temperature = None  # Invalidate the reading
+            temperature = self._apply_last_reading_grace(temperature, valid_time, current_time)
 
             probe["Temperature"] = temperature
             probe["LastLoggedTime"] = current_time
@@ -1727,9 +1746,11 @@ class PowerController:
                 continue
             # Report the last valid averaged reading (Issue 133) so a probe whose output has
             # switched off keeps showing its last good value rather than N/A the moment its
-            # live averaging window drains. LastReadingTime stays the probe's physical
-            # reading time so the viewer can still judge staleness.
-            probe_temp, _ = self.temp_probe_averager.get_last_valid_temperature(view, probe_id)
+            # live averaging window drains. The same LastReadingWithinMinutes grace as the
+            # logger is applied so the live Data API value and the logged history agree;
+            # LastReadingTime stays the probe's physical reading time for staleness display.
+            probe_temp, probe_valid_time = self.temp_probe_averager.get_last_valid_temperature(view, probe_id)
+            probe_temp = self._apply_last_reading_grace(probe_temp, probe_valid_time, DateHelper.now())
 
             # Now build a logging history list if available for this probe
             probe_history = []
