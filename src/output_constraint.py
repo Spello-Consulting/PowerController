@@ -236,7 +236,7 @@ class OutputConstraint:
                 segments.append(f"{probe_name}: invalid probe id")
                 continue
 
-            averaged = self.temp_probe_averager.get_temperature(view, probe_id)
+            averaged = self.temp_probe_averager.get_current_temperature(view, probe_id)
             raw = view.get_temp_probe_temperature(probe_id)
             count, win_min, win_max = self.temp_probe_averager.get_window_sample_stats(probe_id)
 
@@ -274,7 +274,7 @@ class OutputConstraint:
             if not probe_id or not isinstance(probe_id, int) or not set_temp or not isinstance(set_temp, int | float) or condition not in {"GreaterThan", "LessThan"}:
                 continue
 
-            probe_temp = self.temp_probe_averager.get_temperature(view, probe_id)
+            probe_temp = self.temp_probe_averager.get_current_temperature(view, probe_id)
             at_least_seconds = constraint.get("AtLeastSeconds")
             on_key, off_key = f"{probe_id}:on", f"{probe_id}:off"
 

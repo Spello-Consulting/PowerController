@@ -101,7 +101,7 @@ def _make_constraint(averager, view, temp_probe_constraints):
     )
 
 
-# Averaging disabled -> get_temperature returns the raw point-in-time reading, so the view's
+# Averaging disabled -> get_current_temperature returns the raw point-in-time reading, so the view's
 # probe temperature directly drives the constraint decision in these tests.
 def _raw_averager():
     return TempProbeAverager(_make_config(0), _make_logger())

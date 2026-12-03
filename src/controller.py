@@ -1554,13 +1554,18 @@ class PowerController:
             probe_name = probe.get("Name")
             if not probe_id or not probe_name:
                 continue
-            temperature = self.temp_probe_averager.get_temperature(view, probe_id)
+            # Use the last valid averaged reading (Issue 133): a probe whose output has
+            # switched off stops delivering fresh readings and its live window drains within
+            # minutes, but we want to keep logging its last good value until the
+            # LastReadingWithinMinutes grace period below expires. valid_time is when that
+            # reading was last established, which the grace check is measured against.
+            temperature, valid_time = self.temp_probe_averager.get_last_valid_temperature(view, probe_id)
             last_reading_time = view.get_temp_probe_reading_time(probe_id)
 
-            # Check if we need to skip this reading based on last reading time
+            # Check if we need to skip this reading based on how long ago it was last valid
             last_reading_within_minutes = int(self.temp_probe_logging.get("last_reading_within_minutes", 0) or 0)  # pyright: ignore[reportArgumentType]
-            if last_reading_within_minutes > 0 and last_reading_time:
-                minutes_since_last_reading = (current_time - last_reading_time).total_seconds() / 60.0
+            if last_reading_within_minutes > 0 and valid_time:
+                minutes_since_last_reading = (current_time - valid_time).total_seconds() / 60.0
                 if minutes_since_last_reading > last_reading_within_minutes:
                     temperature = None  # Invalidate the reading
 
@@ -1720,7 +1725,11 @@ class PowerController:
             if not probe_id:
                 self.logger.log_message(f"Data API: Temp Probe {name} not found among configured probes; skipping.", "error")
                 continue
-            probe_temp = self.temp_probe_averager.get_temperature(view, probe_id)
+            # Report the last valid averaged reading (Issue 133) so a probe whose output has
+            # switched off keeps showing its last good value rather than N/A the moment its
+            # live averaging window drains. LastReadingTime stays the probe's physical
+            # reading time so the viewer can still judge staleness.
+            probe_temp, _ = self.temp_probe_averager.get_last_valid_temperature(view, probe_id)
 
             # Now build a logging history list if available for this probe
             probe_history = []
