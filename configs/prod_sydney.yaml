@@ -80,7 +80,7 @@ SCSmartDevices:
           RequiresOutput: "Solar Pump"
         - Name: "Temp Roof"
           MinTemp: 0.0
-          MaxTemp: 60.0
+          MaxTemp: 70.0
         - Name: "Temp Air"
           MinTemp: 0.0
           MaxTemp: 45.0
