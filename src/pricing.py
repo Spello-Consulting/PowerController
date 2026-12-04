@@ -1,7 +1,9 @@
 """The pricing module that manages the interface to Amber and determines when to run based on the best pricing strategy."""
+import csv
 import datetime as dt
 import operator
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,14 @@ from local_enumerations import (
     PriceFetchMode,
 )
 from run_plan import RunPlanner
+
+# Usage-data backup / truncation-guard defaults (issue #136).
+USAGE_BACKUP_DAYS_DEFAULT = 90       # Keep daily backups for this many days by default.
+USAGE_BACKUP_MONTHS_DEFAULT = -1     # Keep monthly backups indefinitely by default (-1 == forever).
+# The write is allowed to drop this many days of history relative to what is on disk
+# (to absorb legitimate date rollover and max-history trimming) before the truncation
+# guard treats the shrinkage as data loss and refuses to overwrite the file.
+USAGE_TRUNCATION_GRACE_DAYS = 2
 
 
 class PricingManager:
@@ -996,6 +1006,11 @@ class PricingManager:
         max_history_days = None if max_history_days == -1 else max_history_days
         today = DateHelper.today()
 
+        # Independently inspect the existing file on disk before trusting the typed
+        # read below. This lets the truncation guard tell "the file genuinely has
+        # little history" apart from "the read failed and lost history" (issue #136).
+        disk_row_count, disk_span_days = self._inspect_usage_file(file_path)
+
         # Create a CSVreader to read the existing data
         csv_reader = None
         try:
@@ -1005,7 +1020,14 @@ class PricingManager:
             if not csv_data:
                 csv_data = []
         except (ImportError, TypeError, ValueError) as e:
-            self.logger.log_message(f"Error initializing CSVReader in _save_usage_data(): {e}", "error")
+            # A failed read must never lead to the file being overwritten with less
+            # history. Log, raise a notifiable issue and leave the existing file alone.
+            self.logger.log_message(f"Error reading Amber usage data file {file_path}: {e}", "error")
+            if disk_row_count > 0:
+                self._report_usage_truncation(
+                    f"Could not read the existing Amber usage data file ({disk_row_count} rows, "
+                    f"{disk_span_days} days of history on disk): {e}. The file has been left untouched.",
+                )
             return False
         else:
             assert isinstance(csv_reader, CSVReader)
@@ -1091,6 +1113,24 @@ class PricingManager:
         if not aggregated_data:
             return True  # No data to save
 
+        # Truncation guard (issue #136): if the file on disk holds materially more
+        # history than we are about to write, something has gone wrong with the read
+        # (missing file, schema change, parse problem). Overwriting would discard
+        # history that the Amber API can no longer supply, so write the short data to
+        # a side file, raise a notifiable issue and leave the good file in place.
+        new_span_days = self._span_days([row["Date"] for row in aggregated_data])
+        if self._is_truncation(disk_row_count, disk_span_days, new_span_days, max_history_days):
+            self._write_usage_side_file(file_path, aggregated_data)
+            self._report_usage_truncation(
+                f"Refusing to overwrite Amber usage data file {file_path.name}: it holds "
+                f"{disk_span_days} days of history on disk but the new data covers only "
+                f"{new_span_days} days. The new data was written to a side file instead.",
+            )
+            return False
+
+        # Back up the current (good) file before overwriting it, then rotate backups.
+        self._backup_usage_file(file_path)
+
         # Write the updated CSV data back to file, overwriting the existing file
         try:
             aggregated_data = csv_reader.sort_csv_data(aggregated_data)
@@ -1100,7 +1140,214 @@ class PricingManager:
             return False
         else:
             self.usage_data = aggregated_data   # Save the data
+            self.logger.clear_notifiable_issue(entity="Amber API", issue_type="Usage Data Truncation")
             return True
+
+    @staticmethod
+    def _span_days(dates: list[dt.date]) -> int:
+        """Return the number of days between the earliest and latest date.
+
+        Args:
+            dates (list[dt.date]): The dates to measure.
+
+        Returns:
+            span (int): The span in days, or 0 if there are no dates.
+        """
+        if not dates:
+            return 0
+        return (max(dates) - min(dates)).days
+
+    def _inspect_usage_file(self, file_path: Path) -> tuple[int, int]:
+        """Inspect the usage CSV on disk without the typed CSVReader.
+
+        This gives an independent measure of how much history the file holds, so the
+        truncation guard can distinguish a file that genuinely has little history from
+        one whose typed read failed and lost rows.
+
+        Args:
+            file_path (Path): The usage data file.
+
+        Returns:
+            result (tuple[int, int]): The number of data rows and the span in days
+                between the earliest and latest ``Date`` value.
+        """
+        if not file_path.exists():
+            return 0, 0
+        row_count = 0
+        dates: list[dt.date] = []
+        try:
+            with file_path.open(newline="", encoding="utf-8") as handle:
+                reader = csv.reader(handle)
+                header = next(reader, None)
+                if header is None:
+                    return 0, 0
+                date_col = header.index("Date") if "Date" in header else 0
+                for fields in reader:
+                    if not fields:
+                        continue
+                    row_count += 1
+                    if date_col < len(fields):
+                        try:
+                            dates.append(dt.datetime.strptime(fields[date_col], "%Y-%m-%d").date())  # noqa: DTZ007
+                        except ValueError:
+                            continue
+        except OSError as e:
+            self.logger.log_message(f"Could not inspect Amber usage data file {file_path}: {e}", "warning")
+            return 0, 0
+        return row_count, self._span_days(dates)
+
+    @staticmethod
+    def _is_truncation(disk_row_count: int, disk_span_days: int, new_span_days: int, max_history_days: int | None) -> bool:
+        """Decide whether a write would discard a large chunk of history.
+
+        In normal operation the new data is the retained existing rows plus freshly
+        downloaded rows, so its span never drops below the existing span by more than
+        the grace allowance. A larger drop means the existing data was lost on read.
+
+        Args:
+            disk_row_count (int): Data rows currently in the file on disk.
+            disk_span_days (int): Day span of the data currently on disk.
+            new_span_days (int): Day span of the data about to be written.
+            max_history_days (int | None): Configured retention, or None for unlimited.
+
+        Returns:
+            is_truncation (bool): True if the write should be refused.
+        """
+        if disk_row_count == 0:
+            return False  # Nothing on disk to lose (first run or empty file).
+        expected_span = disk_span_days if max_history_days is None else min(disk_span_days, max_history_days)
+        return new_span_days < expected_span - USAGE_TRUNCATION_GRACE_DAYS
+
+    def _report_usage_truncation(self, message: str) -> None:
+        """Log a usage-data truncation and raise it as a notifiable issue.
+
+        Args:
+            message (str): The message to log and notify.
+        """
+        self.logger.log_message(message, "error")
+        send_delay = 0
+        if isinstance(self.report_critical_errors_delay, (int, float)):
+            send_delay = int(self.report_critical_errors_delay * 60)
+        self.logger.report_notifiable_issue(entity="Amber API", issue_type="Usage Data Truncation", send_delay=send_delay, message=message)
+
+    def _write_usage_side_file(self, file_path: Path, data: list[dict]) -> None:
+        """Write usage data to a side file so it is not lost when a write is refused.
+
+        Args:
+            file_path (Path): The usage data file. The side file is written alongside
+                it as ``<stem>.partial<suffix>``.
+            data (list[dict]): The usage rows that were going to be written.
+        """
+        side_path = file_path.with_name(f"{file_path.stem}.partial{file_path.suffix}")
+        try:
+            schemas = ConfigSchema()
+            side_reader = CSVReader(side_path, schemas.amber_usage_csv_config)
+            side_reader.write_csv(side_reader.sort_csv_data(data))
+        except (ValueError, OSError) as e:
+            self.logger.log_message(f"Could not write Amber usage side file {side_path}: {e}", "error")
+        else:
+            self.logger.log_message(f"Wrote {len(data)} rows of new Amber usage data to side file {side_path}.", "warning")
+
+    def _backup_usage_file(self, file_path: Path) -> None:
+        """Make a dated backup of the usage file and rotate old backups.
+
+        Backups are made at most once a day (the backup is named for the date). A copy
+        is written to ``UsageBackupDir`` and, if configured, to ``UsageBackupOffboxDir``
+        as well, so a lost SD card or deployment folder does not take the backups with
+        it. Retention is controlled by ``UsageBackupDays`` and ``UsageBackupMonths``.
+
+        Args:
+            file_path (Path): The usage data file to back up.
+        """
+        if not file_path.exists():
+            return  # Nothing to back up yet.
+        backup_dir = self.config.get("AmberAPI", "UsageBackupDir")
+        offbox_dir = self.config.get("AmberAPI", "UsageBackupOffboxDir")
+        if not backup_dir and not offbox_dir:
+            return  # Backups are not configured.
+
+        raw_days = self.config.get("AmberAPI", "UsageBackupDays", default=USAGE_BACKUP_DAYS_DEFAULT)
+        backup_days = int(raw_days) if isinstance(raw_days, (int, float)) else USAGE_BACKUP_DAYS_DEFAULT
+        raw_months = self.config.get("AmberAPI", "UsageBackupMonths", default=USAGE_BACKUP_MONTHS_DEFAULT)
+        backup_months = int(raw_months) if isinstance(raw_months, (int, float)) else USAGE_BACKUP_MONTHS_DEFAULT
+        backup_name = f"{file_path.stem}_{DateHelper.today():%Y%m%d}{file_path.suffix}"
+
+        for raw_dir in (backup_dir, offbox_dir):
+            if not raw_dir:
+                continue
+            dest_dir = SCCommon.select_folder_location(str(raw_dir), create_folder=True)
+            if dest_dir is None:
+                self.logger.log_message(f"Invalid Amber usage backup directory '{raw_dir}'.", "warning")
+                continue
+            self._copy_and_rotate_backup(file_path, dest_dir, backup_name, backup_days, backup_months)
+
+    def _copy_and_rotate_backup(self, src: Path, dest_dir: Path, backup_name: str, backup_days: int, backup_months: int) -> None:
+        """Copy the usage file into a backup directory (once a day) then rotate.
+
+        Args:
+            src (Path): The usage data file to copy.
+            dest_dir (Path): The backup directory.
+            backup_name (str): The dated backup file name.
+            backup_days (int): How many days of daily backups to keep.
+            backup_months (int): How many months of monthly backups to keep (-1 = forever).
+        """
+        backup_path = dest_dir / backup_name
+        if not backup_path.exists():  # Only one backup per day.
+            try:
+                shutil.copy2(src, backup_path)
+            except OSError as e:
+                self.logger.log_message(f"Could not back up Amber usage data to {backup_path}: {e}", "warning")
+                return
+            self.logger.log_message(f"Backed up Amber usage data to {backup_path}.", "debug")
+        self._rotate_usage_backups(src, dest_dir, backup_days, backup_months)
+
+    def _rotate_usage_backups(self, src: Path, dest_dir: Path, backup_days: int, backup_months: int) -> None:
+        """Delete dated backups that are outside the daily and monthly retention windows.
+
+        The earliest backup in each calendar month is kept as that month's monthly
+        copy. Daily copies are kept for ``backup_days`` days; monthly copies are kept
+        for ``backup_months`` months, or indefinitely when ``backup_months`` is -1.
+
+        Args:
+            src (Path): The usage data file (used to derive the backup name pattern).
+            dest_dir (Path): The backup directory to rotate.
+            backup_days (int): How many days of daily backups to keep.
+            backup_months (int): How many months of monthly backups to keep (-1 = forever).
+        """
+        today = DateHelper.today()
+        dated: list[tuple[dt.date, Path]] = []
+        prefix_len = len(src.stem) + 1  # Length of "<stem>_".
+        for path in dest_dir.glob(f"{src.stem}_*{src.suffix}"):
+            try:
+                file_date = dt.datetime.strptime(path.stem[prefix_len:], "%Y%m%d").date()  # noqa: DTZ007
+            except ValueError:
+                continue
+            dated.append((file_date, path))
+
+        keep: set[Path] = set()
+        daily_cutoff = DateHelper.add_date(today, days=-backup_days) if backup_days > 0 else None
+        monthly_earliest: dict[tuple[int, int], tuple[dt.date, Path]] = {}
+        for file_date, path in dated:
+            if daily_cutoff is not None and file_date >= daily_cutoff:
+                keep.add(path)
+            key = (file_date.year, file_date.month)
+            if key not in monthly_earliest or file_date < monthly_earliest[key][0]:
+                monthly_earliest[key] = (file_date, path)
+
+        for (year, month), (_, path) in monthly_earliest.items():
+            if backup_months < 0:
+                keep.add(path)  # Keep monthly copies forever.
+            elif backup_months > 0:
+                months_old = (today.year - year) * 12 + (today.month - month)
+                if months_old <= backup_months:
+                    keep.add(path)
+
+        for _, path in dated:
+            if path not in keep:
+                try:
+                    path.unlink()
+                except OSError as e:
+                    self.logger.log_message(f"Could not remove old Amber usage backup {path}: {e}", "warning")
 
     def _get_channel_forecast_prices(self, channel_id: AmberChannel = AmberChannel.GENERAL, which_type: PriceFetchMode = PriceFetchMode.NORMAL) -> list[dict]:
         """Returns the list of prices for the specified channel.
