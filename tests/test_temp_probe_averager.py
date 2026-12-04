@@ -117,9 +117,9 @@ class TestDisabled:
     def test_disabled_returns_point_in_time(self, clock):
         avg = TempProbeAverager(_make_config(0), _make_logger())
         view = _make_view(25.0, _reading_time(clock))
-        # record() is a no-op when disabled; get_temperature returns the raw value.
+        # record() is a no-op when disabled; get_current_temperature returns the raw value.
         avg.record(view)
-        assert avg.get_temperature(view, PROBE_ID) == 25.0
+        assert avg.get_current_temperature(view, PROBE_ID) == 25.0
 
     def test_disabled_record_keeps_no_samples(self, clock):
         avg = TempProbeAverager(_make_config(0), _make_logger())
@@ -137,7 +137,7 @@ class TestAveraging:
         avg = TempProbeAverager(_make_config(300), _make_logger())
         view = _make_view(25.0, _reading_time(clock))
         avg.record(view)
-        assert avg.get_temperature(view, PROBE_ID) == 25.0
+        assert avg.get_current_temperature(view, PROBE_ID) == 25.0
 
     def test_median_of_in_window_samples(self, clock):
         avg = TempProbeAverager(_make_config(300), _make_logger())
@@ -145,7 +145,7 @@ class TestAveraging:
             clock.advance(10)
             view = _make_view(temp, _reading_time(clock))
             avg.record(view)
-        assert avg.get_temperature(view, PROBE_ID) == pytest.approx(30.0)
+        assert avg.get_current_temperature(view, PROBE_ID) == pytest.approx(30.0)
 
     def test_brief_spike_is_damped(self, clock):
         """The core bug: a brief spike must not drag the window value over the threshold."""
@@ -155,7 +155,7 @@ class TestAveraging:
             clock.advance(10)
             view = _make_view(temp, _reading_time(clock))
             avg.record(view)
-        result = avg.get_temperature(view, PROBE_ID)
+        result = avg.get_current_temperature(view, PROBE_ID)
         # Median is 25.0 — the lone 60°C spike is ignored entirely.
         assert result == pytest.approx(25.0)
         assert result < 40.0
@@ -169,7 +169,7 @@ class TestAveraging:
             clock.advance(10)
             view = _make_view(temp, _reading_time(clock))
             avg.record(view)
-        result = avg.get_temperature(view, PROBE_ID)
+        result = avg.get_current_temperature(view, PROBE_ID)
         assert result == pytest.approx(20.0)
         assert result < 37.0
 
@@ -185,7 +185,7 @@ class TestAveraging:
             view = _make_view(20.0, _reading_time(clock))
             avg.record(view)
         # The 100°C sample is now older than 60s and must be pruned.
-        assert avg.get_temperature(view, PROBE_ID) == pytest.approx(20.0)
+        assert avg.get_current_temperature(view, PROBE_ID) == pytest.approx(20.0)
 
     def test_duplicate_reading_time_not_resampled(self, clock):
         avg = TempProbeAverager(_make_config(300), _make_logger())
@@ -196,7 +196,7 @@ class TestAveraging:
             clock.advance(10)
             avg.record(_make_view(25.0, rt))
         assert len(avg._samples[PROBE_ID]) == 1
-        assert avg.get_temperature(view, PROBE_ID) == 25.0
+        assert avg.get_current_temperature(view, PROBE_ID) == 25.0
 
     def test_new_reading_time_resamples(self, clock):
         avg = TempProbeAverager(_make_config(300), _make_logger())
@@ -217,7 +217,7 @@ class TestAveraging:
         avg = TempProbeAverager(_make_config(300), _make_logger())
         view = _make_view(None, _reading_time(clock))
         avg.record(view)
-        assert avg.get_temperature(view, PROBE_ID) is None
+        assert avg.get_current_temperature(view, PROBE_ID) is None
 
     def test_none_reading_adds_no_sample(self, clock):
         """A rejected/unavailable reading (None) must never enter the window (Issue 129)."""
@@ -229,13 +229,13 @@ class TestAveraging:
             avg.record(view)
         # No numeric sample was ever buffered, and the probe reads as unavailable.
         assert not avg._samples.get(PROBE_ID)
-        assert avg.get_temperature(view, PROBE_ID) is None
+        assert avg.get_current_temperature(view, PROBE_ID) is None
 
     def test_enabled_no_samples_returns_none(self, clock):
         avg = TempProbeAverager(_make_config(300), _make_logger())
         view = _make_view(25.0, _reading_time(clock))
         # No record() called yet -> no samples -> fail safe as unavailable (no raw fallback).
-        assert avg.get_temperature(view, PROBE_ID) is None
+        assert avg.get_current_temperature(view, PROBE_ID) is None
 
     def test_under_min_samples_returns_none(self, clock):
         avg = TempProbeAverager(_make_config(300, min_samples=3), _make_logger())
@@ -244,7 +244,7 @@ class TestAveraging:
             clock.advance(10)
             view = _make_view(temp, _reading_time(clock))
             avg.record(view)
-        assert avg.get_temperature(view, PROBE_ID) is None
+        assert avg.get_current_temperature(view, PROBE_ID) is None
 
     def test_at_min_samples_returns_median(self, clock):
         avg = TempProbeAverager(_make_config(300, min_samples=3), _make_logger())
@@ -253,7 +253,7 @@ class TestAveraging:
             clock.advance(10)
             view = _make_view(temp, _reading_time(clock))
             avg.record(view)
-        assert avg.get_temperature(view, PROBE_ID) == pytest.approx(22.0)
+        assert avg.get_current_temperature(view, PROBE_ID) == pytest.approx(22.0)
 
     def test_min_samples_floored_at_one(self):
         avg = TempProbeAverager(_make_config(300, min_samples=0), _make_logger())
@@ -298,6 +298,80 @@ class TestWindowSampleStats:
         # Only the recent 20°C samples remain; the 100°C spike is pruned.
         assert win_max == pytest.approx(20.0)
         assert count >= 1
+
+
+class TestLastValidTemperature:
+    """get_last_valid_temperature keeps the last good reading after the live window drains (Issue 133)."""
+
+    def test_disabled_returns_raw_and_reading_time(self, clock):
+        avg = TempProbeAverager(_make_config(0), _make_logger())
+        rt = _reading_time(clock)
+        view = _make_view(25.0, rt)
+        avg.record(view)
+        temp, ts = avg.get_last_valid_temperature(view, PROBE_ID)
+        assert temp == 25.0
+        assert ts == rt
+
+    def test_disabled_unavailable_returns_none_pair(self, clock):
+        avg = TempProbeAverager(_make_config(0), _make_logger())
+        view = _make_view(None, _reading_time(clock))
+        avg.record(view)
+        assert avg.get_last_valid_temperature(view, PROBE_ID) == (None, None)
+
+    def test_never_established_returns_none_pair(self, clock):
+        avg = TempProbeAverager(_make_config(300), _make_logger())
+        view = _make_view(25.0, _reading_time(clock))
+        # No record() has run, so no valid reading has ever been established.
+        assert avg.get_last_valid_temperature(view, PROBE_ID) == (None, None)
+
+    def test_returns_current_median_while_valid(self, clock):
+        avg = TempProbeAverager(_make_config(300), _make_logger())
+        view = None
+        for temp in (20.0, 30.0, 40.0):
+            clock.advance(10)
+            view = _make_view(temp, _reading_time(clock))
+            avg.record(view)
+        temp, ts = avg.get_last_valid_temperature(view, PROBE_ID)
+        assert temp == pytest.approx(30.0)
+        assert ts == clock.current
+
+    def test_under_min_samples_never_establishes(self, clock):
+        avg = TempProbeAverager(_make_config(300, min_samples=3), _make_logger())
+        view = None
+        for temp in (20.0, 22.0):  # only 2 samples, min is 3
+            clock.advance(10)
+            view = _make_view(temp, _reading_time(clock))
+            avg.record(view)
+        assert avg.get_last_valid_temperature(view, PROBE_ID) == (None, None)
+
+    def test_retains_value_after_window_drains(self, clock):
+        """A probe that stops reporting: the live value drains to None, last valid persists."""
+        avg = TempProbeAverager(_make_config(60), _make_logger())
+        rt = _reading_time(clock)
+        established_at = clock.current
+        view = _make_view(25.0, rt)
+        avg.record(view)
+        # The probe freezes: the same physical reading is seen on later ticks (de-duped) while
+        # the clock runs past the 60s window, so the sole sample ages out of the window.
+        for _ in range(4):
+            clock.advance(30)
+            avg.record(_make_view(25.0, rt))
+        # The live reading has drained to None (so a constraint fails safe) ...
+        assert avg.get_current_temperature(view, PROBE_ID) is None
+        # ... but the last valid reading persists, timestamped at the last tick it was valid
+        # (established_at + the 60s window, the final tick the lone sample was still in range).
+        temp, ts = avg.get_last_valid_temperature(view, PROBE_ID)
+        assert temp == 25.0
+        assert ts == established_at + dt.timedelta(seconds=60)
+
+    def test_disable_clears_last_valid(self, clock):
+        config = _make_config(300)
+        avg = TempProbeAverager(config, _make_logger())
+        avg.record(_make_view(25.0, _reading_time(clock)))
+        assert avg._last_valid
+        config.get.side_effect = lambda *keys, default=None: 0 if keys == ("General", "TempProbeAveragingWindow") else default
+        avg.initialise()
+        assert avg._last_valid == {}
 
 
 class TestReinitialise:

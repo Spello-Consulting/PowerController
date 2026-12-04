@@ -25,6 +25,18 @@ The averager's only data source is the temp-probe readings taken from the
 ``sc-smart-device`` ``SmartDeviceView`` snapshot; it is unrelated to the weather or UPS
 integrations and only mirrors their controller-wiring lifecycle (construct once, re-read
 on config change via :meth:`initialise`, tick once per main loop via :meth:`record`).
+
+Current vs last-valid (Issue 133). Some probes only report fresh readings while their
+associated output runs (for example a roof probe read off the pool-pump circuit). When the
+output switches off the probe stops delivering new readings, the averaging window drains
+within minutes and :meth:`get_current_temperature` correctly falls to ``None`` - this is
+what a constraint wants (it fails safe). But temperature *logging* and the Data API want to
+keep reporting the last good reading for a grace period (``TempProbeLogging``'s
+``LastReadingWithinMinutes``), not lose it the moment the window empties. The averager
+therefore also remembers each probe's **last valid** averaged reading and when it was
+established, exposed via :meth:`get_last_valid_temperature`. Consumers pick the accessor
+that suits them: constraints use the current value, logging and the Data API use the last
+valid value.
 """
 
 import datetime as dt
@@ -55,6 +67,11 @@ class TempProbeAverager:
         # physical reading time seen for each probe (used to de-duplicate repeat ticks).
         self._samples: dict[int, deque[tuple[dt.datetime, float]]] = {}
         self._last_reading_time: dict[int, dt.datetime | None] = {}
+
+        # Per-probe last valid averaged reading as (established_at, temperature), used by
+        # get_last_valid_temperature so logging and the Data API can keep reporting a recent
+        # reading after the live window has drained (Issue 133).
+        self._last_valid: dict[int, tuple[dt.datetime, float]] = {}
 
         self.initialise()
 
@@ -89,6 +106,7 @@ class TempProbeAverager:
             # Disabled: drop any buffered samples so a later re-enable starts clean.
             self._samples.clear()
             self._last_reading_time.clear()
+            self._last_valid.clear()
             self.logger.log_message("Temp probe averaging disabled; using point-in-time readings.", "debug")
 
     def _warn_if_min_samples_unreachable(self) -> None:
@@ -97,7 +115,7 @@ class TempProbeAverager:
         A sample is appended at most once per main-loop tick (every ``PollingInterval``
         seconds) and samples older than the window are pruned, so the window can hold at most
         ``floor(window / polling) + 1`` samples. When ``TempProbeMinSamples`` exceeds that, no
-        probe ever reaches the threshold in :meth:`get_temperature` and every probe reads as
+        probe ever reaches the threshold in :meth:`get_current_temperature` and every probe reads as
         permanently unavailable - a ``GreaterThan`` constraint would keep its output off and a
         ``LessThan`` gate would be silently ignored. This is a configuration mistake the app
         cannot otherwise surface, so it is logged at startup.
@@ -129,6 +147,11 @@ class TempProbeAverager:
         ``LastReadingTime`` has changed), so a reading that persists across several ticks is
         counted once. Samples older than the configured window are pruned.
 
+        Each tick the window still holds at least ``self.min_samples`` samples, the current
+        median is remembered as the probe's last valid reading (Issue 133), so
+        :meth:`get_last_valid_temperature` can keep reporting it after the window later
+        drains.
+
         Args:
             view (SmartDeviceView): The current smart-device snapshot.
         """
@@ -145,26 +168,56 @@ class TempProbeAverager:
 
             buffer = self._samples.setdefault(probe_id, deque())
 
-            # De-duplicate: skip when this is the same physical reading as last time. When
-            # the probe exposes no reading time we cannot de-dup, so we sample every tick.
-            if reading_time is not None and self._last_reading_time.get(probe_id) == reading_time:
-                self._prune(buffer, now)
-                continue
-            self._last_reading_time[probe_id] = reading_time
+            # De-duplicate: only append when this is a new physical reading. When the probe
+            # exposes no reading time we cannot de-dup, so we sample every tick.
+            is_new_reading = reading_time is None or self._last_reading_time.get(probe_id) != reading_time
+            if is_new_reading:
+                self._last_reading_time[probe_id] = reading_time
+                if raw_temp is not None:
+                    try:
+                        buffer.append((now, float(raw_temp)))
+                    except (ValueError, TypeError):
+                        pass
 
-            if raw_temp is not None:
-                try:
-                    buffer.append((now, float(raw_temp)))
-                except (ValueError, TypeError):
-                    pass
+            # _window_median prunes expired samples; remember the median as the last valid
+            # reading whenever the window is still trustworthy.
+            median_value = self._window_median(probe_id, now)
+            if median_value is not None:
+                self._last_valid[probe_id] = (now, median_value)
 
-            self._prune(buffer, now)
+    def _window_median(self, probe_id: int, now: dt.datetime) -> float | None:
+        """Return the current in-window median for a probe, or ``None`` if untrustworthy.
 
-    def get_temperature(self, view: SmartDeviceView, probe_id: int) -> float | None:
-        """Return the probe temperature, as a rolling window median when enabled.
+        Expired samples are pruned first. The **median** (not mean) is used so a minority of
+        in-range-but-wrong samples that pass the source-level MinTemp/MaxTemp filter cannot
+        drag the value over a threshold. ``None`` is returned when there are fewer than
+        ``self.min_samples`` in-window samples, so a ``GreaterThan`` constraint fails safe
+        rather than acting on a thin window (Issue 129).
 
-        This is the single accessor every consumer uses in place of
-        ``view.get_temp_probe_temperature()``.
+        Args:
+            probe_id (int): The integer temperature probe ID.
+            now (dt.datetime): The current time to measure the window against.
+
+        Returns:
+            float | None: The rolling-window median rounded to 1 decimal place, or ``None``
+            when the window is empty or holds fewer than ``self.min_samples`` samples.
+        """
+        buffer = self._samples.get(probe_id)
+        if not buffer:
+            return None
+        self._prune(buffer, now)
+        temps = [temp for _, temp in buffer]
+        if len(temps) >= self.min_samples:
+            return round(median(temps), 1)
+        return None
+
+    def get_current_temperature(self, view: SmartDeviceView, probe_id: int) -> float | None:
+        """Return the probe's current temperature, as a rolling window median when enabled.
+
+        This is the accessor for consumers that need the value *right now* - chiefly output
+        temperature constraints, which must fail safe when the live reading is unavailable.
+        For consumers that should keep reporting a recent reading after the window drains
+        (logging, the Data API), use :meth:`get_last_valid_temperature` instead.
 
         When averaging is disabled the raw point-in-time reading is returned. When enabled,
         the **median** of the in-window samples is returned, but only once at least
@@ -187,25 +240,50 @@ class TempProbeAverager:
             disabled_value: float | None = view.get_temp_probe_temperature(probe_id)
             return round(disabled_value, 1) if disabled_value is not None else None
 
-        buffer = self._samples.get(probe_id)
-        if buffer:
-            self._prune(buffer, DateHelper.now())
-            temps = [temp for _, temp in buffer]
-            if len(temps) >= self.min_samples:
-                # Median (not mean) so a minority of in-range-but-wrong samples that pass the
-                # source-level MinTemp/MaxTemp filter cannot drag the value over a threshold.
-                return round(median(temps), 1)
+        return self._window_median(probe_id, DateHelper.now())
 
-        # Enabled but too few in-window samples to trust: fail safe as unavailable rather
-        # than falling back to a lone/raw point-in-time reading.
-        return None
+    def get_last_valid_temperature(self, view: SmartDeviceView, probe_id: int) -> tuple[float | None, dt.datetime | None]:
+        """Return the probe's last valid averaged reading and when it was established.
+
+        Unlike :meth:`get_current_temperature`, this does not fall to ``None`` the moment the
+        averaging window drains: it returns the most recent median that was trustworthy, so a
+        probe that has stopped delivering fresh readings (for example when its output has
+        switched off) keeps reporting its last good value. Logging and the Data API use this,
+        together with the returned timestamp, to apply their own staleness grace period
+        (``TempProbeLogging.LastReadingWithinMinutes``) rather than losing the reading
+        immediately (Issue 133).
+
+        When averaging is disabled this mirrors the point-in-time behaviour: the raw reading
+        and its physical ``LastReadingTime`` are returned (or ``(None, None)`` when the raw
+        reading is unavailable).
+
+        Args:
+            view (SmartDeviceView): The current smart-device snapshot.
+            probe_id (int): The integer temperature probe ID.
+
+        Returns:
+            tuple[float | None, dt.datetime | None]: ``(temperature, established_at)`` for the
+            last valid reading. ``(None, None)`` when no valid reading has ever been
+            established. The temperature is rounded to 1 decimal place.
+        """
+        if not self.enabled:
+            raw: float | None = view.get_temp_probe_temperature(probe_id)
+            if raw is None:
+                return None, None
+            return round(raw, 1), view.get_temp_probe_reading_time(probe_id)
+
+        last_valid = self._last_valid.get(probe_id)
+        if last_valid is None:
+            return None, None
+        established_at, temperature = last_valid
+        return temperature, established_at
 
     def get_window_sample_stats(self, probe_id: int) -> tuple[int, float | None, float | None]:
         """Return diagnostic stats for a probe's current in-window samples.
 
         Intended for observability/logging (for example when an output changes state), so
         the sample count and spread behind an averaged value are visible. Expired samples
-        are pruned first, so the stats match what :meth:`get_temperature` would average.
+        are pruned first, so the stats match what :meth:`get_current_temperature` would average.
 
         Args:
             probe_id (int): The integer temperature probe ID.

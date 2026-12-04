@@ -14,7 +14,7 @@ Note: The section is optionaly, but if you use it, the required keys below are s
 | Enable | Set to True or False |
 | **Probes** | A list of temp probe names, as defined in the SCSmartDevices: Devices: [Device]: TempProbes section. You can optionally add:<br>**DisplayName**: Name to be used in logging.<br>**Colour**: The colour to use when charting this probe.<br>**HideFromViewerApp**: If True, ony log to the CSV file.  |
 | **LoggingInterval** | Log temp probe readings every N minutes |
-| LastReadingWithinMinutes | Only log readings that have been updated within this number of minutes. 0 to disable. |
+| LastReadingWithinMinutes | Keep reporting a probe's last valid reading for up to this many minutes after it was last established, then report N/A. This lets a probe that only reports while its output runs (for example a roof probe on the pool-pump circuit) continue to report its last good value for a grace period after the output switches off, rather than dropping to N/A as soon as the rolling-average window drains. The same grace is applied to both the logged history and the live data API reading, so they stay in agreement. 0 to disable. |
 | SavedStateFileMaxDays | Number of days to keep in the data in the system state file. Try to keep this as low as possible to reduce file size. 0 to disable. |
 | HistoryDataFile | Leave blank to disable logging to a CSV file. |
 | HistoryDataFileMaxDays | Maximum number of days to keep in the history data file.  0 to disable. |
