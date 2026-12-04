@@ -206,7 +206,7 @@ Outputs:
         AtLeastSeconds: 120
       - TempProbe: Temp Pool Water
         Condition: LessThan
-        Temperature: 31.0
+        Temperature: 29.6
         AtLeastSeconds: 120
   - Name: Solar Fan   # Power Breaker 3
     DeviceOutput: Solar Fan Output
