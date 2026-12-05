@@ -33,6 +33,10 @@ AmberAPI:
   RefreshInterval: 5
   UsageDataFile: logs/amber_usage_data.csv
   PricesCacheFile: logs/latest_prices.json
+  UsageBackupDir: logs/backups    # Directory for dated backups of the usage file (e.g. amber_usage_data_YYYYMMDD.csv). Omit to disable backups.
+  UsageBackupDays: 90     # Keep daily backups for this many days.
+  UsageBackupMonths: -1   # Keep the first backup of each month for this many months. -1 = keep monthly backups forever.
+  # UsageBackupOffboxDir: /Users/nick/tmp/amber-backup  # Optional second backup location (e.g. a synced folder) so a lost SD card doesn't take the backups with it.
 
 
 # Use this section to configure your Shelly devices used to control the lights
