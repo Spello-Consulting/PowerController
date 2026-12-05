@@ -38,6 +38,10 @@ AmberAPI:
   UsageMaxDays: -1
   # Location of the latest prices data cache file
   PricesCacheFile: logs/latest_prices.json
+  UsageBackupDir: logs/backups    # Directory for dated backups of the usage file (e.g. amber_usage_data_YYYYMMDD.csv). Omit to disable backups.
+  UsageBackupDays: 90     # Keep daily backups for this many days.
+  UsageBackupMonths: -1   # Keep the first backup of each month for this many months. -1 = keep monthly backups forever.
+  UsageBackupOffboxDir: /home/nick/amber-backup  # Optional second backup location (e.g. a synced folder) so a lost SD card doesn't take the backups with it.
 
 
 # Use this section to configure your smart devices used to control the lights
