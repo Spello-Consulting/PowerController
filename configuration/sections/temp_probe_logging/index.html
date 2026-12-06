@@ -1191,7 +1191,7 @@
 </tr>
 <tr>
 <td style="text-align: left;">LastReadingWithinMinutes</td>
-<td style="text-align: left;">Only log readings that have been updated within this number of minutes. 0 to disable.</td>
+<td style="text-align: left;">Keep reporting a probe's last valid reading for up to this many minutes after it was last established, then report N/A. This lets a probe that only reports while its output runs (for example a roof probe on the pool-pump circuit) continue to report its last good value for a grace period after the output switches off, rather than dropping to N/A as soon as the rolling-average window drains. The same grace is applied to both the logged history and the live data API reading, so they stay in agreement. 0 to disable.</td>
 </tr>
 <tr>
 <td style="text-align: left;">SavedStateFileMaxDays</td>
