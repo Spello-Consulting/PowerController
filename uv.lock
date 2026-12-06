@@ -934,6 +934,7 @@ dependencies = [
     { name = "org-enums" },
     { name = "pre-commit" },
     { name = "psutil" },
+    { name = "psycopg", extra = ["binary"] },
     { name = "python-dateutil" },
     { name = "python-dotenv" },
     { name = "sc-foundation-services" },
@@ -952,25 +953,9 @@ all = [
     { name = "mkdocstrings-python" },
     { name = "pdoc" },
     { name = "pre-commit" },
-    { name = "psycopg", extra = ["binary"] },
     { name = "pytest" },
     { name = "pytest-dotenv" },
     { name = "pytest-mock" },
-]
-dev = [
-    { name = "mkdocs" },
-    { name = "mkdocs-include-markdown-plugin" },
-    { name = "mkdocs-material" },
-    { name = "mkdocstrings" },
-    { name = "mkdocstrings-python" },
-    { name = "pdoc" },
-    { name = "pre-commit" },
-    { name = "pytest" },
-    { name = "pytest-dotenv" },
-    { name = "pytest-mock" },
-]
-teslamate = [
-    { name = "psycopg", extra = ["binary"] },
 ]
 
 [package.metadata]
@@ -978,21 +963,20 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "flask", specifier = ">=3.1.2" },
     { name = "jinja2", specifier = ">=3.1.0" },
-    { name = "mkdocs", marker = "extra == 'dev'", specifier = ">=1.6.1" },
-    { name = "mkdocs-include-markdown-plugin", marker = "extra == 'dev'", specifier = ">=6.2.2" },
-    { name = "mkdocs-material", marker = "extra == 'dev'", specifier = ">=9.6.14" },
-    { name = "mkdocstrings", marker = "extra == 'dev'", specifier = ">=0.26.1" },
-    { name = "mkdocstrings-python", marker = "extra == 'dev'", specifier = ">=1.11.1" },
+    { name = "mkdocs", marker = "extra == 'all'", specifier = ">=1.6.1" },
+    { name = "mkdocs-include-markdown-plugin", marker = "extra == 'all'", specifier = ">=6.2.2" },
+    { name = "mkdocs-material", marker = "extra == 'all'", specifier = ">=9.6.14" },
+    { name = "mkdocstrings", marker = "extra == 'all'", specifier = ">=0.26.1" },
+    { name = "mkdocstrings-python", marker = "extra == 'all'", specifier = ">=1.11.1" },
     { name = "org-enums", git = "https://github.com/Spello-Consulting/org_enums?rev=main" },
-    { name = "pdoc", marker = "extra == 'dev'", specifier = ">=14.7.0" },
-    { name = "powercontroller", extras = ["dev", "teslamate"], marker = "extra == 'all'" },
+    { name = "pdoc", marker = "extra == 'all'", specifier = ">=14.7.0" },
     { name = "pre-commit", specifier = ">=4.3.0" },
-    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.5.0" },
+    { name = "pre-commit", marker = "extra == 'all'", specifier = ">=3.5.0" },
     { name = "psutil", specifier = ">=7.2.2" },
-    { name = "psycopg", extras = ["binary"], marker = "extra == 'teslamate'", specifier = ">=3.2" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3.5" },
-    { name = "pytest-dotenv", marker = "extra == 'dev'", specifier = ">=0.5.2" },
-    { name = "pytest-mock", marker = "extra == 'dev'", specifier = ">=3.15.1" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
+    { name = "pytest", marker = "extra == 'all'", specifier = ">=8.3.5" },
+    { name = "pytest-dotenv", marker = "extra == 'all'", specifier = ">=0.5.2" },
+    { name = "pytest-mock", marker = "extra == 'all'", specifier = ">=3.15.1" },
     { name = "python-dateutil", specifier = ">=2.9.0.post0" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
     { name = "sc-foundation-services", specifier = ">=3.5.0" },
@@ -1001,7 +985,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
     { name = "werkzeug", specifier = ">=3.1.3" },
 ]
-provides-extras = ["dev", "teslamate", "all"]
+provides-extras = ["all"]
 
 [[package]]
 name = "pre-commit"

@@ -236,9 +236,9 @@ Outputs:
     DeviceMeter: Power EM1.1
     Mode: BestPrice
     Schedule: General
-    # PowerOnThresholdWatts: 5
-    # PowerOffThresholdWatts: 2
-    MinEnergyToLog: 20
+    PowerOnThresholdWatts: 5
+    PowerOffThresholdWatts: 2
+    MinEnergyToLog: 10
     HideFromWebApp: False
     HideFromViewerApp: True
   - Name: "EM1.2 Workshop"  # Power Breaker 7
@@ -246,9 +246,9 @@ Outputs:
     DeviceMeter: Power EM1.2
     Mode: BestPrice
     Schedule: General
-    # PowerOnThresholdWatts: 25
-    # PowerOffThresholdWatts: 10
-    MinEnergyToLog: 20
+    PowerOnThresholdWatts: 20
+    PowerOffThresholdWatts: 5
+    MinEnergyToLog: 10
     HideFromWebApp: False
     HideFromViewerApp: True
   - Name: "EM2.1 Bedroom A/C"  # Power Breaker 8
@@ -403,7 +403,6 @@ OutputMetering:
       DisplayName: "Laundry"
     - Output: "EM4.3 Living Room"
       DisplayName: "Living Room"
-
     - Output: Network Rack
 
 
@@ -420,6 +419,8 @@ DataAPI:
       DisplayName: Solar
     - Name: Network Rack
       DisplayName: Network
+    - Name: Tesla
+      DisplayName: Tesla
   Meters:
     - Name: "Power EM1.1"
       DisplayName: "Lights"
@@ -427,18 +428,18 @@ DataAPI:
       DisplayName: "Workshop"
     - Name: "Power EM2.1"
       DisplayName: "Bedroom A/C"
-    # - Name: "Power EM4.1"
-    #   DisplayName: "Living & Beds"
-    # - Name: "Power EM4.2"
-    #   DisplayName: "Kitchen & Laundry"
-    # - Name: "Power EM4.3"
-    #   DisplayName: "Cooking"
-    # - Name: "Power EM5.1"
-    #   DisplayName: "Living A/C"
-    # - Name: "Power EM5.2"
-    #   DisplayName: "Living Room"
-    # - Name: "Power EM5.3"
-    #   DisplayName: "Study A/C"
+    - Name: "Power EM3.1"
+      DisplayName: "Study A/C"
+    - Name: "Power EM3.2"
+      DisplayName: "Power & Lights"
+    - Name: "Power EM3.3"
+      DisplayName: "Living A/C"
+    - Name: "Power EM4.1"
+      DisplayName: "Cooking"
+    - Name: "Power EM4.2"
+      DisplayName: "Laundry"
+    - Name: "Power EM4.3"
+      DisplayName: "Living Room"
   TempProbes:
     - Name: "Temp Pool Water"
       DisplayName: "Pool"

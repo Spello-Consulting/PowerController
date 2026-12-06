@@ -1211,6 +1211,11 @@ AmberAPI:
   APIKey: &lt;Your API key here&gt;    # The API key for your account, get one at app.amber.com.au/developers. Alternatively, set the AMBER_API_KEY environment variable.
   RefreshInterval: 15       # How often to refresh the pricing data from Amber (in minutes) 
   UsageDataFile: amber_usage_data.csv   # Set to the name of a CSV file to log hourly energy usage and costs as reported by Amber.
+  UsageMaxDays: -1    # Max days of usage history to keep in UsageDataFile. -1 = keep forever. The Amber API only serves ~90 days, so lost history cannot be re-downloaded.
+  UsageBackupDir: logs/backups    # Directory for dated backups of the usage file (e.g. amber_usage_data_YYYYMMDD.csv). Omit to disable backups.
+  UsageBackupDays: 90     # Keep daily backups for this many days.
+  UsageBackupMonths: -1   # Keep the first backup of each month for this many months. -1 = keep monthly backups forever.
+  UsageBackupOffboxDir:   # Optional second backup location (e.g. a synced folder) so a lost SD card doesn't take the backups with it.
   PricesCacheFile: logs/latest_prices.json  # The name of the file to cache Amber pricing data.
 
 
