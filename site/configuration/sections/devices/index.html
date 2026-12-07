@@ -751,6 +751,28 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#powercontroller-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PowerController options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#firmware-update-monitoring" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Firmware-update monitoring
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#more-information" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1201,6 +1223,28 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#powercontroller-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PowerController options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#firmware-update-monitoring" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Firmware-update monitoring
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#more-information" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1231,6 +1275,35 @@
 <h1 id="configuration-file-scsmartdevices-section">Configuration file - SCSmartDevices section</h1>
 <p>In this section you can configure one or more Shelly and/or Tasmota smart switches, one of which will be used to control or meter your electrical device. See this page for an example yaml file configuration:</p>
 <p><a href="https://spello-consulting.github.io/sc-smart-device/example_config/">Example Smart Device Configuration</a></p>
+<h2 id="powercontroller-options">PowerController options</h2>
+<p>In addition to the device settings described in the Smart Device guide, PowerController reads
+the following keys from the <code>SCSmartDevices</code> section:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Key</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">NotifyFirmwareUpdates</td>
+<td style="text-align: left;">Set to True to email a notification when a firmware update has been available for one of your Shelly Gen2+ devices for 2 days or longer. Default False.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="firmware-update-monitoring">Firmware-update monitoring</h2>
+<p>Shelly Gen2 (and later) devices report whether a newer stable firmware version is available.</p>
+<p>At startup PowerController logs the firmware version of each such device (at debug level), noting
+any available update. When <code>NotifyFirmwareUpdates</code> is enabled, it then checks each device at
+startup and once a day while running, and emails a notification for any device whose firmware
+update has been available for <strong>2 days or longer</strong>.</p>
+<p>The notification is sent once per device while the update remains outstanding. Because this is
+tracked in memory only, restarting PowerController resets the timer, so a device that still needs
+updating is notified again about 2 days after each restart. A matching "resolved" email is sent
+once the device is brought up to date.</p>
+<p>These alerts use the same notification mechanism as other critical warnings, so they require a
+configured email sender (see the <a href="../email/">Email</a> section).</p>
 <h2 id="more-information">More information</h2>
 <p>See the <a href="https://spello-consulting.github.io/sc-smart-device/">Smart Device Getting Started guide</a> for details on how to configure this section.</p>
 
