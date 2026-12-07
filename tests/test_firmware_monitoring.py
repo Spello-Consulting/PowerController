@@ -29,12 +29,14 @@ def _device(
     firmware: str | None = "1.4.4",
     firmware_id: str | None = "20231219-134356/1.4.4-g1234",
     available_firmware: str | None = None,
+    simulate: bool = False,
 ) -> dict:
     """Build a device snapshot dict with the firmware fields the check reads."""
     device: dict = {
         "ID": device_id,
         "Name": name,
         "Online": online,
+        "Simulate": simulate,
         "UpdateAvailable": update_available,
         "Firmware": firmware,
         "FirmwareID": firmware_id,
@@ -108,6 +110,19 @@ def test_startup_logs_offline_device_as_unknown():
     assert any("offline" in m and "firmware status unknown" in m for m in _debug_messages(stub.logger))
 
 
+def test_startup_logs_unknown_firmware_on_online_device():
+    # A real online device whose one-off GetDeviceInfo fetch has not yet populated the
+    # firmware version must not be logged as a bogus "firmware None ... up to date".
+    stub = _make_stub()
+    view = _make_view([_device(firmware=None, firmware_id=None, update_available=False)])
+
+    _run(stub, view)
+
+    messages = _debug_messages(stub.logger)
+    assert any("firmware status not yet available" in m for m in messages)
+    assert not any("up to date" in m for m in messages)
+
+
 # ---------------------------------------------------------------------------
 # Device-type filtering
 # ---------------------------------------------------------------------------
@@ -126,6 +141,19 @@ def test_tasmota_device_is_ignored():
 def test_gen1_shelly_rest_device_is_ignored():
     stub = _make_stub()
     view = _make_view([_device(protocol="REST", update_available=True, available_firmware="1.5.0")])
+
+    _run(stub, view)
+
+    assert _debug_messages(stub.logger) == []
+    stub.logger.report_notifiable_issue.assert_not_called()
+    stub.logger.clear_notifiable_issue.assert_not_called()
+
+
+def test_simulated_device_is_ignored():
+    # A simulated RPC device has no real firmware (Firmware/FirmwareID are None); it must be
+    # skipped entirely so it is neither logged nor notified/cleared.
+    stub = _make_stub()
+    view = _make_view([_device(simulate=True, firmware=None, firmware_id=None, update_available=True, available_firmware="1.5.0")])
 
     _run(stub, view)
 

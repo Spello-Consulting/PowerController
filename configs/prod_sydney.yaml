@@ -47,6 +47,7 @@ AmberAPI:
 # Use this section to configure your smart devices used to control the lights
 SCSmartDevices:
   AllowDebugLogging: False
+  NotifyFirmwareUpdates: True
   ResponseTimeout: 8
   RetryCount: 3
   RetryDelay: 5
@@ -328,6 +329,7 @@ Outputs:
     AmberChannel: controlledLoad
     DaysOfHistory: 14
     TargetHours: -1
+    MinDailyEnergyUse: 4000
     DatesOff:
       - StartDate: 2026-05-12
         EndDate: 2026-09-24
@@ -419,8 +421,8 @@ DataAPI:
       DisplayName: Solar
     - Name: Network Rack
       DisplayName: Network
-    - Name: Tesla
-      DisplayName: Tesla
+    # - Name: Tesla
+    #   DisplayName: Tesla
   Meters:
     - Name: "Power EM1.1"
       DisplayName: "Lights"

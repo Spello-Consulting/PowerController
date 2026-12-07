@@ -1571,8 +1571,9 @@ class PowerController:
         available for at least ``FIRMWARE_UPDATE_NOTIFY_DELAY``, a one-off email is sent via the
         logger's notifiable-issue mechanism; the issue is cleared once the device is up to date.
 
-        Only Shelly Gen2+ devices (``Protocol == "RPC"``) are considered; Gen1 Shelly and Tasmota
-        devices are skipped. Offline devices are logged at startup but neither reported nor cleared,
+        Only real Shelly Gen2+ devices (``Protocol == "RPC"``) are considered; Gen1 Shelly,
+        Tasmota and simulated devices are skipped (a simulated device has no real firmware to
+        monitor). Offline devices are logged at startup but neither reported nor cleared,
         so stale state never triggers or resolves a notification. The notifiable-issue list is
         runtime-only, so a restart resets the 2-day clock and a still-outstanding update is
         re-notified about two days later.
@@ -1590,6 +1591,8 @@ class PowerController:
         for device_id in view.get_device_id_list():
             if view.get_device_value(device_id, "Protocol") != "RPC":
                 continue  # Only Shelly Gen2+ devices report a firmware ID / update status.
+            if view.get_device_value(device_id, "Simulate", False):
+                continue  # Simulated devices report no real firmware to monitor.
 
             name = view.get_device_name(device_id)
             online = view.get_device_online(device_id)
@@ -1601,6 +1604,8 @@ class PowerController:
             if is_startup:
                 if not online:
                     self.logger.log_message(f"Shelly device '{name}' is offline; firmware status unknown.", "debug")
+                elif current_fw is None:
+                    self.logger.log_message(f"Shelly device '{name}' firmware status not yet available.", "debug")
                 elif update_available:
                     self.logger.log_message(f"Shelly device '{name}' firmware {current_fw} (fw_id {firmware_id}); update available: {available_fw}.", "debug")
                 else:
