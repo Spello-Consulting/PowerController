@@ -31,6 +31,7 @@ class ConfigSchema:
                 "required": True,
                 "schema": {
                     "MaxConcurrentErrors": {"type": "number", "required": False, "nullable": True, "min": 0},
+                    "NotifyFirmwareUpdates": {"type": "boolean", "required": False, "nullable": True},
                     "Devices": {
                         "schema": {
                             "schema": {

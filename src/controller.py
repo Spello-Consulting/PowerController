@@ -78,6 +78,12 @@ class LookupMode(StrEnum):
 
 TRIM_LOGFILE_INTERVAL = dt.timedelta(hours=2)
 
+# Shelly firmware monitoring (issue #139). The firmware status of each Shelly Gen2+ device is
+# re-checked on this cadence (plus once at startup), and an update that has been available for at
+# least FIRMWARE_UPDATE_NOTIFY_DELAY triggers a single email notification (when enabled).
+FIRMWARE_CHECK_INTERVAL = dt.timedelta(hours=24)
+FIRMWARE_UPDATE_NOTIFY_DELAY = dt.timedelta(days=2)
+
 
 def describe_exception(e: BaseException) -> str:
     """Describe an exception, including its chained cause.
@@ -195,6 +201,13 @@ class PowerController:
         # This is set by main.py once the ASGI webapp is initialised.
         self._webapp_notify: Callable[[], None] | None = None
         self._last_webapp_notify: dt.datetime | None = None
+
+        # Shelly firmware monitoring (issue #139). None marks startup, when the firmware status of
+        # each Shelly Gen2+ device is logged (debug) and the first update check runs; thereafter the
+        # check repeats on FIRMWARE_CHECK_INTERVAL. Notification tracking lives in the logger's
+        # runtime notifiable-issues list, so a restart resets the 2-day clock.
+        self.notify_firmware_updates: bool = False
+        self._firmware_last_check: dt.datetime | None = None
 
         self._initialise(startup_mode=True)
         self.update_device_locations = True
@@ -470,6 +483,10 @@ class PowerController:
         self.app_label = self.config.get("General", "Label", default="PowerController")
         self.currency_major_symbol, self.currency_minor_symbol = get_currency_symbols(self.config)
 
+        # Whether to email a notification when a Shelly Gen2+ firmware update stays available for
+        # 2+ days (issue #139). Re-read here so a config reload picks up a change.
+        self.notify_firmware_updates = bool(self.config.get("SCSmartDevices", "NotifyFirmwareUpdates", default=False))
+
         # Reinitialise if needed
         if not startup_mode:
             # Reinitialise the SCSmartDevices controller and get the latest status
@@ -664,6 +681,9 @@ class PowerController:
 
         # Check that TeslaMate is still collecting data and alert if not
         self._check_teslamate_data_health()
+
+        # Log Shelly firmware status at startup and notify on long-outstanding updates
+        self._check_shelly_firmware_status(view)
 
         # Calculate the running totals for each output
         self._calculate_running_totals(view, is_new_day=is_new_day)
@@ -1540,6 +1560,73 @@ class PowerController:
             self.logger.report_notifiable_issue(entity=entity, issue_type="Stale data", send_delay=send_delay_secs, message=f"No new TeslaMate data for {age_hours:.1f} hours (latest {latest:%Y-%m-%d %H:%M}, threshold {self.tesla_max_data_age_hours} hours). The TeslaMate integration may have lost its connection to the vehicle.")  # pyright: ignore[reportArgumentType]
         else:
             self.logger.clear_notifiable_issue(entity=entity, issue_type="Stale data")
+
+    def _check_shelly_firmware_status(self, view: SmartDeviceView) -> None:
+        """Log Shelly Gen2+ firmware status and notify on long-outstanding updates (issue #139).
+
+        On the first call (startup) the running firmware version and ID of every Shelly Gen2+
+        device is logged at debug level, together with any available update. On the first call
+        and then once per ``FIRMWARE_CHECK_INTERVAL`` thereafter, each online Shelly Gen2+ device
+        is checked: when ``SCSmartDevices.NotifyFirmwareUpdates`` is enabled and an update has been
+        available for at least ``FIRMWARE_UPDATE_NOTIFY_DELAY``, a one-off email is sent via the
+        logger's notifiable-issue mechanism; the issue is cleared once the device is up to date.
+
+        Only real Shelly Gen2+ devices (``Protocol == "RPC"``) are considered; Gen1 Shelly,
+        Tasmota and simulated devices are skipped (a simulated device has no real firmware to
+        monitor). Offline devices are logged at startup but neither reported nor cleared,
+        so stale state never triggers or resolves a notification. The notifiable-issue list is
+        runtime-only, so a restart resets the 2-day clock and a still-outstanding update is
+        re-notified about two days later.
+
+        Args:
+            view (SmartDeviceView): The current SmartDeviceView snapshot.
+        """
+        now = DateHelper.now()
+        is_startup = self._firmware_last_check is None
+        if not is_startup and (now - self._firmware_last_check) < FIRMWARE_CHECK_INTERVAL:
+            return  # Not time to check yet
+        self._firmware_last_check = now
+
+        send_delay = int(FIRMWARE_UPDATE_NOTIFY_DELAY.total_seconds())
+        for device_id in view.get_device_id_list():
+            if view.get_device_value(device_id, "Protocol") != "RPC":
+                continue  # Only Shelly Gen2+ devices report a firmware ID / update status.
+            if view.get_device_value(device_id, "Simulate", False):
+                continue  # Simulated devices report no real firmware to monitor.
+
+            name = view.get_device_name(device_id)
+            online = view.get_device_online(device_id)
+            update_available = view.get_device_update_available(device_id)
+            current_fw = view.get_device_firmware(device_id)
+            firmware_id = view.get_device_firmware_id(device_id)
+            available_fw = view.get_device_available_firmware(device_id)
+
+            if is_startup:
+                if not online:
+                    self.logger.log_message(f"Shelly device '{name}' is offline; firmware status unknown.", "debug")
+                elif current_fw is None:
+                    self.logger.log_message(f"Shelly device '{name}' firmware status not yet available.", "debug")
+                elif update_available:
+                    self.logger.log_message(f"Shelly device '{name}' firmware {current_fw} (fw_id {firmware_id}); update available: {available_fw}.", "debug")
+                else:
+                    self.logger.log_message(f"Shelly device '{name}' firmware {current_fw} (fw_id {firmware_id}); up to date.", "debug")
+
+            if not online:
+                continue  # Don't report or clear on stale offline data.
+
+            entity = f"Shelly device '{name}'"
+            issue_type = "Firmware update available"
+            if update_available:
+                if self.notify_firmware_updates:
+                    self.logger.report_notifiable_issue(
+                        entity=entity,
+                        issue_type=issue_type,
+                        send_delay=send_delay,
+                        message=f"A firmware update has been available for 2 or more days. Current version {current_fw}, available version {available_fw}. Update the device via the Shelly app or its web UI.",
+                    )
+            else:
+                # Up to date: clear any previously-tracked update so a future update starts afresh.
+                self.logger.clear_notifiable_issue(entity=entity, issue_type=issue_type)
 
     def _apply_last_reading_grace(self, temperature: float | None, valid_time: dt.datetime | None, current_time: dt.datetime) -> float | None:
         """Invalidate a last-valid temperature once it is older than the configured grace.
