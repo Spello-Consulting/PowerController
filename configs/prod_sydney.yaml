@@ -240,7 +240,7 @@ Outputs:
     PowerOnThresholdWatts: 5
     PowerOffThresholdWatts: 2
     MinEnergyToLog: 10
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM1.2 Workshop"  # Power Breaker 7
     Type: meter
@@ -250,7 +250,7 @@ Outputs:
     PowerOnThresholdWatts: 20
     PowerOffThresholdWatts: 5
     MinEnergyToLog: 10
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM2.1 Bedroom A/C"  # Power Breaker 8
     Type: meter
@@ -260,7 +260,7 @@ Outputs:
     PowerOnThresholdWatts: 30
     PowerOffThresholdWatts: 5
     MinEnergyToLog: 100
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM3.1 Nick Study A/C"  # Power Breaker 12
     Type: meter
@@ -270,7 +270,7 @@ Outputs:
     PowerOnThresholdWatts: 30
     PowerOffThresholdWatts: 5
     MinEnergyToLog: 20
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM3.2 Power & Lights"  # Power Breaker 11
     Type: meter
@@ -280,7 +280,7 @@ Outputs:
     # PowerOnThresholdWatts: 40
     # PowerOffThresholdWatts: 10
     MinEnergyToLog: 20
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM3.3 Living Room A/C"  # Power Breaker 10
     Type: meter
@@ -290,7 +290,7 @@ Outputs:
     PowerOnThresholdWatts: 30
     PowerOffThresholdWatts: 5
     MinEnergyToLog: 20
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM4.1 Cooking Appliances"  # Power Breaker 6
     Type: meter
@@ -300,7 +300,7 @@ Outputs:
     PowerOnThresholdWatts: 30
     PowerOffThresholdWatts: 5
     MinEnergyToLog: 20
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM4.2 Kitchen & Laundry"  # Power Breaker 5
     Type: meter
@@ -310,7 +310,7 @@ Outputs:
     PowerOnThresholdWatts: 30
     PowerOffThresholdWatts: 5
     MinEnergyToLog: 20
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True    
   - Name: "EM4.3 Living Room"   # Power Breaker 4
     Type: meter
@@ -320,7 +320,7 @@ Outputs:
     # PowerOnThresholdWatts: 40
     # PowerOffThresholdWatts: 10
     MinEnergyToLog: 20
-    HideFromWebApp: False
+    HideFromWebApp: True
     HideFromViewerApp: True
   - Name: Hot Water   # Power Breaker 9
     DeviceOutput: Hot Water O1
@@ -336,7 +336,7 @@ Outputs:
     MaxBestPrice: 15.0
     MaxPriorityPrice: 20.0
     DeviceMeter: Hot Water M1
-    HideFromWebApp: True
+    HideFromWebApp: False
     HideFromViewerApp: False
   - Name: Network Rack
     DeviceOutput: Network Rack O1
