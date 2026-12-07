@@ -15,4 +15,5 @@
 * Set minimum, preferred and maximum operating times per day. Actual operating times are controlled by electicity prices and/or a predefined schedule. 
 * Vary preferred operating times each month (e.g. run your pool pump for longer in the summer).
 * Email notification for critical errors and excess eneegy usage.
+* Email notification when a Shelly device firmware update has been available for 2 days or longer.
 * Integration with the BetterStack uptime for heatbeat monitoring.
