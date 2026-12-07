@@ -1275,11 +1275,20 @@ class PricingManager:
         for raw_dir in (backup_dir, offbox_dir):
             if not raw_dir:
                 continue
-            dest_dir = SCCommon.select_folder_location(str(raw_dir), create_folder=True)
-            if dest_dir is None:
-                self.logger.log_message(f"Invalid Amber usage backup directory '{raw_dir}'.", "warning")
+            # Backing up is best-effort: a location can become unavailable at runtime
+            # (e.g. a stale network mount), and probing or creating it then raises an
+            # error — even Path.exists() raises OSError [Errno 19] on a dead mount. Such
+            # a failure must never crash the controller thread, so warn and skip the
+            # location rather than letting it propagate (issue #141).
+            try:
+                dest_dir = SCCommon.select_folder_location(str(raw_dir), create_folder=True)
+                if dest_dir is None:
+                    self.logger.log_message(f"Invalid Amber usage backup directory '{raw_dir}'.", "warning")
+                    continue
+                self._copy_and_rotate_backup(file_path, dest_dir, backup_name, backup_days, backup_months)
+            except (OSError, RuntimeError) as e:
+                self.logger.log_message(f"Could not back up Amber usage data to '{raw_dir}': {e}", "warning")
                 continue
-            self._copy_and_rotate_backup(file_path, dest_dir, backup_name, backup_days, backup_months)
 
     def _copy_and_rotate_backup(self, src: Path, dest_dir: Path, backup_name: str, backup_days: int, backup_months: int) -> None:
         """Copy the usage file into a backup directory (once a day) then rotate.

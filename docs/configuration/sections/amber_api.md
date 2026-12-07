@@ -27,6 +27,8 @@ To guard against accidental loss, PowerController:
 - **Refuses to overwrite the file with less history.** If the existing file can't be read, or the data about to be written covers a much shorter date range than what is already on disk, the write is skipped. The new (short) data is written to a side file (`amber_usage_data.partial.csv`) instead, and a notifiable issue is raised so you get an email alert. The good file is left untouched.
 - **Keeps dated backups.** When `UsageBackupDir` is set, the file is copied to a dated backup once a day before it is rewritten, with daily and monthly retention controlled by `UsageBackupDays` and `UsageBackupMonths`.
 
+Backing up is best-effort: if a configured backup location is unavailable when the backup runs (for example an off-box location on a network mount that has gone stale), PowerController logs a warning, skips that location and carries on. A missing backup destination never interrupts normal operation.
+
 ### Recovering lost usage history
 
 1. **From the Amber API (last ~90 days).** Use the `scripts/amber_usage_backfill.py` script to rebuild the CSV from whatever the API still holds. The API key is read from `AMBER_API_KEY`, so supply it with `op run`:

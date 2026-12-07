@@ -8,6 +8,7 @@ Covers:
 """
 
 import datetime as dt
+import errno
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -271,6 +272,52 @@ class TestSaveUsageData:
         backup = backup_dir / f"amber_usage_data_{today:%Y%m%d}.csv"
         assert backup.exists()
         pm.logger.report_notifiable_issue.assert_not_called()
+
+    def test_backup_skips_unavailable_offbox_without_crashing(self, tmp_path, monkeypatch):
+        """A dead backup mount must not crash the save (issue #141).
+
+        A stale network mount makes even Path.exists() raise OSError [Errno 19], which
+        previously propagated out of the backup step and killed the controller thread.
+        The save must now complete, still back up the available location, and log the
+        failed one as a warning.
+        """
+        today = DateHelper.today()
+        usage_file = tmp_path / "amber_usage_data.csv"
+        backup_dir = tmp_path / "backups"
+        offbox_dir = "/mnt/macminiau/Backups/amber-data"
+        history = [_usage_row(today - dt.timedelta(days=n), 0) for n in range(2, 12)]
+        _write_usage_file(usage_file, history)
+
+        pm = _make_pm({
+            ("AmberAPI", "UsageDataFile"): str(usage_file),
+            ("AmberAPI", "UsageMaxDays"): -1,
+            ("AmberAPI", "UsageBackupDir"): str(backup_dir),
+            ("AmberAPI", "UsageBackupOffboxDir"): offbox_dir,
+            ("AmberAPI", "UsageBackupDays"): 90,
+            ("AmberAPI", "UsageBackupMonths"): -1,
+        })
+        new_rows = [_usage_row(today - dt.timedelta(days=1), 0)]
+        monkeypatch.setattr(pm, "_download_amber_usage_data", lambda start_date: new_rows)  # noqa: ARG005
+
+        # The offbox mount is unavailable: probing it raises as a stale mount would.
+        real_select = pricing.SCCommon.select_folder_location
+
+        def fake_select(folder_path=None, create_folder=False):  # noqa: ANN001, ANN202, FBT002
+            if folder_path == offbox_dir:
+                raise OSError(errno.ENODEV, "No such device", offbox_dir)
+            return real_select(folder_path, create_folder=create_folder)
+
+        monkeypatch.setattr(pricing.SCCommon, "select_folder_location", fake_select)
+
+        # Must complete normally despite the dead offbox mount.
+        result = pm._save_usage_data()
+
+        assert result is True
+        # The available location was still backed up.
+        assert (backup_dir / f"amber_usage_data_{today:%Y%m%d}.csv").exists()
+        # The offbox failure was logged as a warning, not raised.
+        warnings = [call.args[0] for call in pm.logger.log_message.call_args_list if call.args[1:2] == ("warning",)]
+        assert any(offbox_dir in msg for msg in warnings)
 
     def test_first_run_creates_file_without_backup(self, tmp_path, monkeypatch):
         today = DateHelper.today()
