@@ -237,8 +237,8 @@ Outputs:
     DeviceMeter: Power EM1.1
     Mode: BestPrice
     Schedule: General
-    PowerOnThresholdWatts: 5
-    PowerOffThresholdWatts: 2
+    PowerOnThresholdWatts: 3
+    PowerOffThresholdWatts: 1
     MinEnergyToLog: 10
     HideFromWebApp: True
     HideFromViewerApp: True
@@ -277,8 +277,8 @@ Outputs:
     DeviceMeter: Power EM3.2
     Mode: BestPrice
     Schedule: General
-    # PowerOnThresholdWatts: 40
-    # PowerOffThresholdWatts: 10
+    PowerOnThresholdWatts: 3
+    PowerOffThresholdWatts: 1
     MinEnergyToLog: 20
     HideFromWebApp: True
     HideFromViewerApp: True
@@ -317,8 +317,8 @@ Outputs:
     DeviceMeter: Power EM4.3
     Mode: BestPrice
     Schedule: General
-    # PowerOnThresholdWatts: 40
-    # PowerOffThresholdWatts: 10
+    PowerOnThresholdWatts: 30
+    PowerOffThresholdWatts: 10
     MinEnergyToLog: 20
     HideFromWebApp: True
     HideFromViewerApp: True
