@@ -85,10 +85,15 @@ class RunHistory:
                 self.history["DailyData"].pop(0)
 
             if self.history["DailyData"]:
-                self._handle_open_run_day_rollover(self.history["DailyData"][-1], status_data)
+                # Capture the day that just ended before the rollover handler can
+                # append a new day for today (which it does when the output is still
+                # on across midnight). Issue 145: the alert must report on this day,
+                # not on the freshly-created current day.
+                completed_day = self.history["DailyData"][-1]
+                self._handle_open_run_day_rollover(completed_day, status_data)
 
-            # Check the energy usage for yesterdat and send email if needed
-            self._check_yesterday_energy_usage()
+                # Check the energy usage for the day that just ended and send email if needed
+                self._check_yesterday_energy_usage(completed_day)
 
         self._update_totals(status_data)
         self.last_tick = DateHelper.now()
@@ -619,26 +624,44 @@ class RunHistory:
         current_date = DateHelper.now().date()
         return current_date > last_date
 
-    def _check_yesterday_energy_usage(self):
-        """Check if the energy used yesterday was more than expected."""
-        prior_energy_used = self.history["DailyData"][-1]["EnergyUsed"] if self.history["DailyData"] else 0
-        upper_threashold = self.output_config.get("MaxDailyEnergyUse", 0) or 0
-        lower_threashold = self.output_config.get("MinDailyEnergyUse", 0) or 0
+    def _check_yesterday_energy_usage(self, completed_day: dict) -> None:
+        """Check whether the completed day's energy use fell outside the configured limits.
 
-        if upper_threashold > 0 and prior_energy_used > upper_threashold:
-            warning_msg = f"{self.output_config.get('Name')} output used on {prior_energy_used:.0f}W, which exceeded the expected upper limit of {upper_threashold}W."
+        Sends an email alert when the day's energy consumption exceeded
+        ``MaxDailyEnergyUse`` or fell below ``MinDailyEnergyUse``. Energy values are
+        reported in Wh (the unit stored on the day object).
+
+        Args:
+            completed_day (dict): The day object for the day that just ended.
+        """
+        # Issue 145: report the actual energy for the completed day, in Wh, with the
+        # date, and a subject/body that names the specific alert condition.
+        prior_energy_used = completed_day.get("EnergyUsed", 0) or 0
+        upper_threshold = self.output_config.get("MaxDailyEnergyUse", 0) or 0
+        lower_threshold = self.output_config.get("MinDailyEnergyUse", 0) or 0
+        output_name = self.output_config.get("Name") or "Unknown"
+        date_str = DateHelper.format(completed_day["Date"], "%d/%m/%Y")
+
+        if upper_threshold > 0 and prior_energy_used > upper_threshold:
+            warning_msg = (
+                f"{output_name} output used {prior_energy_used:,.0f} Wh on {date_str}, "
+                f"which exceeded the expected upper limit of {upper_threshold:,.0f} Wh."
+            )
             self.logger.log_message(warning_msg, "warning")
 
             # Send an email notification if configured
-            self.logger.send_email("Energy Usage Alert", warning_msg)
+            self.logger.send_email("High Energy Usage Alert", warning_msg)
 
         # Issue 34: Add support for MinDailyEnergyUse
-        if lower_threashold > 0 and prior_energy_used < lower_threashold:
-            warning_msg = f"{self.output_config.get('Name')} output used on {prior_energy_used:.0f}W, which was less than the expected lower limit of {lower_threashold}W."
+        if lower_threshold > 0 and prior_energy_used < lower_threshold:
+            warning_msg = (
+                f"{output_name} output used {prior_energy_used:,.0f} Wh on {date_str}, "
+                f"which was less than the expected lower limit of {lower_threshold:,.0f} Wh."
+            )
             self.logger.log_message(warning_msg, "warning")
 
             # Send an email notification if configured
-            self.logger.send_email("Energy Usage Alert", warning_msg)            
+            self.logger.send_email("Low Energy Usage Alert", warning_msg)
 
     def _estimate_meter_read_at_midnight(
         self,

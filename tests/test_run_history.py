@@ -383,3 +383,89 @@ class TestMidnightRollover:
         rolled = rh.tick(st2)
         assert rolled is True
         assert rh.history["HistoryDays"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# Daily energy-usage alerts (Issue 145 / Issue 34)
+# ---------------------------------------------------------------------------
+
+class TestYesterdayEnergyUsageAlert:
+    @staticmethod
+    def _config(min_use=None, max_use=None):
+        cfg = _basic_config()
+        cfg["Name"] = "Hot Water"
+        if min_use is not None:
+            cfg["MinDailyEnergyUse"] = min_use
+        if max_use is not None:
+            cfg["MaxDailyEnergyUse"] = max_use
+        return cfg
+
+    def test_low_usage_alert_reports_actual_wh_and_date(self):
+        rh = _make_history(self._config(min_use=40000))
+        day = {"Date": dt.date(2026, 12, 8), "EnergyUsed": 4660.0}
+        rh._check_yesterday_energy_usage(day)
+
+        rh.logger.send_email.assert_called_once()
+        subject, body = rh.logger.send_email.call_args.args[0], rh.logger.send_email.call_args.args[1]
+        assert subject == "Low Energy Usage Alert"
+        assert body == (
+            "Hot Water output used 4,660 Wh on 08/12/2026, "
+            "which was less than the expected lower limit of 40,000 Wh."
+        )
+
+    def test_high_usage_alert_reports_actual_wh_and_date(self):
+        rh = _make_history(self._config(max_use=4000))
+        day = {"Date": dt.date(2026, 12, 8), "EnergyUsed": 4660.0}
+        rh._check_yesterday_energy_usage(day)
+
+        rh.logger.send_email.assert_called_once()
+        subject, body = rh.logger.send_email.call_args.args[0], rh.logger.send_email.call_args.args[1]
+        assert subject == "High Energy Usage Alert"
+        assert body == (
+            "Hot Water output used 4,660 Wh on 08/12/2026, "
+            "which exceeded the expected upper limit of 4,000 Wh."
+        )
+
+    def test_no_alert_when_within_limits(self):
+        rh = _make_history(self._config(min_use=1000, max_use=10000))
+        day = {"Date": dt.date(2026, 12, 8), "EnergyUsed": 4660.0}
+        rh._check_yesterday_energy_usage(day)
+        rh.logger.send_email.assert_not_called()
+
+    def test_no_alert_when_no_limits_configured(self):
+        rh = _make_history(self._config())
+        day = {"Date": dt.date(2026, 12, 8), "EnergyUsed": 0.0}
+        rh._check_yesterday_energy_usage(day)
+        rh.logger.send_email.assert_not_called()
+
+    def test_rollover_reports_completed_day_not_new_day(self):
+        """Issue 145: when the output runs across midnight a new day is appended, but
+        the alert must report the day that just ended, not the fresh 0 Wh day."""
+        rh = _make_history(self._config(min_use=40000))
+        st1 = _status(meter_reading=5000.0, is_on=True, output_type="meter")
+        rh.start_run(SystemState.AUTO, StateReasonOn.ACTIVE_RUN_PLAN, st1)
+        # Accumulate 4660 Wh on the (soon to be) completed day.
+        st2 = _status(meter_reading=9660.0, is_on=True, output_type="meter")
+        rh.tick(st2)
+
+        # Backdate the current day so the next tick triggers a rollover with the
+        # device still on (which appends a new day for today).
+        yesterday = DateHelper.today() - dt.timedelta(days=1)
+        rh.history["DailyData"][-1]["Date"] = yesterday
+
+        st3 = _status(meter_reading=9660.0, is_on=True, output_type="meter")
+        rolled = rh.tick(st3)
+
+        assert rolled is True
+        # A new day for today should have been appended ahead of the completed day.
+        assert len(rh.history["DailyData"]) == 2
+        completed_day = rh.history["DailyData"][-2]
+        assert completed_day["Date"] == yesterday
+        assert completed_day["EnergyUsed"] == pytest.approx(4660.0, rel=1e-3)
+
+        rh.logger.send_email.assert_called_once()
+        subject, body = rh.logger.send_email.call_args.args[0], rh.logger.send_email.call_args.args[1]
+        assert subject == "Low Energy Usage Alert"
+        assert "4,660 Wh" in body
+        assert "used 0 Wh" not in body
+        assert DateHelper.format(yesterday, "%d/%m/%Y") in body
