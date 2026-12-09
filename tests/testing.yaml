@@ -23,7 +23,7 @@ AmberAPI:
 
 SCSmartDevices:
   AllowDebugLogging: False
-  SimulationFileFolder: simulation_data/
+  # SimulationFileFolder: simulation_data/
   Devices:
     - Name: Network Rack
       Model: Shelly2PMG3
