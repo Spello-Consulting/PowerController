@@ -329,7 +329,7 @@ Outputs:
     AmberChannel: controlledLoad
     DaysOfHistory: 14
     TargetHours: -1
-    MinDailyEnergyUse: 40000
+    MinDailyEnergyUse: 4000
     DatesOff:
       - StartDate: 2026-05-12
         EndDate: 2026-09-24
