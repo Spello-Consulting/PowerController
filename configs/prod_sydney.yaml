@@ -212,7 +212,9 @@ Outputs:
         AtLeastSeconds: 120
       - TempProbe: Temp Pool Water
         Condition: LessThan
-        Temperature: 29.6
+        # Issue 147: hysteresis - heat until the pool exceeds 29.6°C, then don't restart until it has cooled to 29.1°C
+        Temperature: 29.1
+        FallBackTemp: 29.6
         AtLeastSeconds: 120
   - Name: Solar Fan   # Power Breaker 3
     DeviceOutput: Solar Fan Output
