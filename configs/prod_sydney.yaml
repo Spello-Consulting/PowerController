@@ -339,8 +339,8 @@ Outputs:
     DatesOff:
       - StartDate: 2026-05-12
         EndDate: 2026-09-24
-    MaxBestPrice: 15.0
-    MaxPriorityPrice: 20.0
+    MaxBestPrice: 25.0
+    MaxPriorityPrice: 30.0
     DeviceMeter: Hot Water M1
     HideFromWebApp: False
     HideFromViewerApp: False
