@@ -701,6 +701,18 @@ class TestLogViewer:
         assert "/log/download?key=webapp-secret" in body
         assert "/system?key=webapp-secret" in body
 
+    def test_log_js_loads_after_access_key_is_set(self, secured_log_client):
+        """Regression test for issue #149.
+
+        log.js reads ``window.__ACCESS_KEY__`` when it runs. If the script tag is
+        rendered before base.html assigns it, every live-update poll is sent
+        without a key, is refused, and logs "Missing access key." each second.
+        """
+        body = secured_log_client.get("/log", params={"key": "webapp-secret"}).text
+        key_assignment = body.index('window.__ACCESS_KEY__ = "webapp-secret";')
+        log_script = body.index('<script src="/static/log.js">')
+        assert key_assignment < log_script
+
 
 class TestGracefulShutdownTimeout:
     """Regression tests for issue #126.
