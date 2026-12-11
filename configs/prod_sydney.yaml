@@ -243,9 +243,9 @@ Outputs:
     DeviceMeter: Power EM1.1
     Mode: BestPrice
     Schedule: General
-    PowerOnThresholdWatts: 2
-    PowerOffThresholdWatts: 1
-    MinEnergyToLog: 1
+    PowerOnThresholdWatts: 0
+    PowerOffThresholdWatts: 0
+    MinEnergyToLog: 0
     HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM1.2 Workshop"  # Power Breaker 7
