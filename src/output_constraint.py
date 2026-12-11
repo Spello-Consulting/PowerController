@@ -10,6 +10,12 @@ from temp_probe_averager import TempProbeAverager
 from ups_integration import UPSIntegration
 from weather_integration import WeatherIntegration
 
+# Issue 147: the longest a LessThan constraint will hold an OFF output off while waiting for a
+# probe that should be reading (its RequiresOutput, if any, is on) to deliver a valid value.
+# After this the N/A reading is ignored again (Issue 45), so a dead probe cannot keep the
+# output off forever.
+LESS_THAN_NA_MAX_WAIT_SECONDS = 300
+
 
 class OutputConstraint:
     """Evaluates constraint conditions for an output device."""
@@ -27,6 +33,12 @@ class OutputConstraint:
         # (Issue 127). Keyed "<probe_id>:on" / "<probe_id>:off"; value is when the condition
         # most recently became contiguously true, or None when it is currently false.
         self._dwell_since: dict[str, dt.datetime | None] = {}
+
+        # Issue 147: when each LessThan probe started reading N/A while it should have been
+        # reading (keyed by probe id), and the probes whose wait has already been logged as
+        # given up.
+        self._na_wait_since: dict[int, dt.datetime] = {}
+        self._na_wait_expired_logged: set[int] = set()
 
         self.dates_off: list[dict] = []
         dates_off_list = output_config.get("DatesOff", [])
@@ -255,8 +267,10 @@ class OutputConstraint:
     def are_there_temp_probe_constraints(self, view: SmartDeviceView, new_output_state: bool) -> tuple[bool, bool | None]:  # noqa: ARG002, PLR0912
         """Evaluate the temperature probe constraints to see if they require the output to be off.
 
-        An unavailable (``None``) reading is handled per condition. ``LessThan`` ignores it
-        (Issue 45). ``GreaterThan`` keeps an OFF output off. For an ON output it counts as a
+        An unavailable (``None``) reading is handled per condition. ``LessThan`` keeps an OFF
+        output off while the probe should be reading, for up to
+        ``LESS_THAN_NA_MAX_WAIT_SECONDS``, and otherwise ignores it (Issues 45 and 147).
+        ``GreaterThan`` keeps an OFF output off. For an ON output it counts as a
         force-off condition subject to the ``AtLeastSeconds`` dwell (Issue 147). A brief gap
         in readings therefore does not switch a running output off, while a sustained outage
         still fails safe.
@@ -306,10 +320,18 @@ class OutputConstraint:
                     force_off = probe_temp < set_temp if fall_back_temp is None else probe_temp < float(fall_back_temp)
             elif condition == "LessThan":
                 if probe_temp is None:
-                    # Issue 45: Ignore temp probe = N/A for less than condition.
                     self._reset_dwell(on_key, off_key)
+                    if current_output_state:
+                        self._clear_na_wait(probe_id)
+                    elif self._wait_for_less_than_reading(view, probe_id, probe_name):
+                        # Issue 147: the probe should be reading but isn't yet (e.g. its window
+                        # is still refilling after its required output restarted). Don't turn on
+                        # blind: the limit might already be exceeded.
+                        return True, False
+                    # Issue 45: otherwise ignore temp probe = N/A for less than condition.
                     self.logger.log_message(f"Temperature probe {probe_name} not available for output {self.name}.", "all")
                     continue
+                self._clear_na_wait(probe_id)
                 permit_on = probe_temp <= set_temp
                 force_off = probe_temp > set_temp if fall_back_temp is None else probe_temp > float(fall_back_temp)
             else:
@@ -334,6 +356,59 @@ class OutputConstraint:
             return True, False
 
         return False, None
+
+    def _wait_for_less_than_reading(self, view: SmartDeviceView, probe_id: int, probe_name: str) -> bool:
+        """Decide whether an OFF output must wait for a LessThan probe that reads N/A.
+
+        Waiting only makes sense when the probe is expected to deliver readings. A probe with
+        a ``RequiresOutput`` that is currently off is not read at all (sc-smart-device skips
+        it). That covers a probe that only reads once this very output runs, where waiting
+        would deadlock. In that case the N/A is ignored as before (Issue 45).
+
+        Otherwise the output is held off while the probe is N/A, for at most
+        ``LESS_THAN_NA_MAX_WAIT_SECONDS`` of continuous N/A. After that a warning is logged
+        once and the N/A is ignored again, so a dead probe cannot keep the output off
+        forever.
+
+        Args:
+            view (SmartDeviceView): The current view of the smart devices.
+            probe_id (int): The temperature probe ID.
+            probe_name (str): The temperature probe name, for logging.
+
+        Returns:
+            bool: True if the output must stay off while waiting for a reading.
+        """
+        required_output = view.get_temp_probe_value(probe_id, "RequiresOutput")
+        if required_output:
+            required_output_id = view.get_output_id(required_output)
+            if required_output_id and not view.get_output_state(required_output_id):
+                self._clear_na_wait(probe_id)
+                return False
+
+        now = DateHelper.now()
+        since = self._na_wait_since.setdefault(probe_id, now)
+        waited = (now - since).total_seconds()
+        if waited < LESS_THAN_NA_MAX_WAIT_SECONDS:
+            self.logger.log_message(f"Output {self.name} cannot turn on yet: waiting for a reading from temperature probe {probe_name} ({waited:.0f}s so far).", "all")
+            return True
+
+        if probe_id not in self._na_wait_expired_logged:
+            self._na_wait_expired_logged.add(probe_id)
+            self.logger.log_message(
+                f"Temperature probe {probe_name} has been unavailable for {LESS_THAN_NA_MAX_WAIT_SECONDS}s while it should be reading. "
+                f"Ignoring its LessThan constraint for output {self.name} until it reports again.",
+                "warning",
+            )
+        return False
+
+    def _clear_na_wait(self, probe_id: int) -> None:
+        """Clear the LessThan N/A wait state for a probe (it is reading, or not expected to).
+
+        Args:
+            probe_id (int): The temperature probe ID.
+        """
+        self._na_wait_since.pop(probe_id, None)
+        self._na_wait_expired_logged.discard(probe_id)
 
     def _evaluate_dwell(self, on_key: str, off_key: str, permit_on: bool, force_off: bool, at_least_seconds: str | int | float | None) -> tuple[bool, bool]:
         """Update dwell timers and report whether each condition has held long enough.
