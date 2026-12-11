@@ -35,6 +35,7 @@ all = [
     "mkdocstrings>=0.26.1",
     "mkdocstrings-python>=1.11.1",
     "pdoc>=14.7.0",
+    "mypy>=2.4.1",
 ]
 
 [tool.pyutil]
