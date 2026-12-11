@@ -22,5 +22,10 @@
     <a class="btn" href="/system{% if access_key %}?key={{ access_key }}{% endif %}">← Back to system</a>
   </p>
 </div>
+{% endblock %}
+
+{# log.js reads window.__ACCESS_KEY__, which base.html sets after the content
+   block, so the script must load in the scripts block (issue #149). #}
+{% block scripts %}
 {% if log_path %}<script src="/static/log.js"></script>{% endif %}
 {% endblock %}
