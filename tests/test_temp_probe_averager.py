@@ -432,3 +432,89 @@ class TestMinSamplesReachabilityWarning:
         TempProbeAverager(_make_config(60, min_samples=20), logger)
         warnings = _warnings(logger)
         assert any("TempProbeMinSamples" in w and "30s PollingInterval" in w for w in warnings)
+
+
+# ---------------------------------------------------------------------------
+# Issue 147: runtime sample-headroom warning (measured sample interval)
+# ---------------------------------------------------------------------------
+
+
+def _feed(avg, clock, count, interval, temp=40.0):
+    """Record ``count`` fresh readings spaced ``interval`` seconds apart."""
+    for _ in range(count):
+        clock.advance(interval)
+        avg.record(_make_view(temp, _reading_time(clock)))
+
+
+def _headroom_warnings(logger):
+    return [w for w in _warnings(logger) if "leaves little headroom" in w]
+
+
+class TestRuntimeSampleHeadroomWarning:
+    """Warn when TempProbeMinSamples exceeds half the samples the window really holds."""
+
+    def test_warns_for_sydney_settings_at_real_tick_rate(self, clock):
+        # Prod Sydney before Issue 147: 90s window, min 4, ~18.5s between readings.
+        # 90 // 18.5 + 1 = 5 samples; 4 > 5 // 2 -> no headroom.
+        logger = _make_logger()
+        avg = TempProbeAverager(_make_config(90, min_samples=4, polling=10), logger)
+        _feed(avg, clock, 12, 18.5)
+        warnings = _headroom_warnings(logger)
+        assert len(warnings) == 1
+        assert "Temp Roof" in warnings[0]
+        assert "about 5 sample(s)" in warnings[0]
+        # (2 * 4 - 1) * 18.5 = 129.5 -> 130s
+        assert "at least 130s" in warnings[0]
+
+    def test_no_warning_with_wider_window(self, clock):
+        # Issue 147 config: 180s window -> 180 // 18.5 + 1 = 10 samples; 4 <= 5.
+        logger = _make_logger()
+        avg = TempProbeAverager(_make_config(180, min_samples=4, polling=10), logger)
+        _feed(avg, clock, 25, 18.5)
+        assert _headroom_warnings(logger) == []
+
+    def test_no_warning_before_enough_intervals(self, clock):
+        logger = _make_logger()
+        avg = TempProbeAverager(_make_config(90, min_samples=4, polling=10), logger)
+        _feed(avg, clock, 9, 18.5)  # 9 samples -> 8 intervals, below the 10 needed
+        assert _headroom_warnings(logger) == []
+
+    def test_warns_only_once(self, clock):
+        logger = _make_logger()
+        avg = TempProbeAverager(_make_config(90, min_samples=4, polling=10), logger)
+        _feed(avg, clock, 30, 18.5)
+        assert len(_headroom_warnings(logger)) == 1
+
+    def test_rearmed_after_initialise(self, clock):
+        logger = _make_logger()
+        avg = TempProbeAverager(_make_config(90, min_samples=4, polling=10), logger)
+        _feed(avg, clock, 12, 18.5)
+        avg.initialise()
+        _feed(avg, clock, 1, 18.5)
+        assert len(_headroom_warnings(logger)) == 2
+
+    def test_min_samples_one_never_warns(self, clock):
+        logger = _make_logger()
+        avg = TempProbeAverager(_make_config(30, min_samples=1, polling=10), logger)
+        _feed(avg, clock, 15, 25.0)
+        assert _headroom_warnings(logger) == []
+
+    def test_gaps_longer_than_window_ignored(self, clock):
+        # A probe that pauses (e.g. its required output is off) produces long gaps; they
+        # must not count as its sample rate. 10s readings with occasional 1h gaps -> fine.
+        logger = _make_logger()
+        avg = TempProbeAverager(_make_config(90, min_samples=4, polling=10), logger)
+        for _ in range(4):
+            _feed(avg, clock, 5, 10.0)
+            _feed(avg, clock, 1, 3600.0)
+        assert _headroom_warnings(logger) == []
+
+    def test_repeat_reading_not_counted_as_interval(self, clock):
+        # De-duplicated ticks (same LastReadingTime) append no sample and so add no interval.
+        logger = _make_logger()
+        avg = TempProbeAverager(_make_config(90, min_samples=4, polling=10), logger)
+        view = _make_view(40.0, _reading_time(clock))
+        for _ in range(15):
+            clock.advance(5)
+            avg.record(view)
+        assert avg._sample_intervals == {}

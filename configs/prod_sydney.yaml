@@ -9,7 +9,8 @@ General:
   PrintToConsole: False
   # A default price to use if the Amber API is not available and there is no schedule price defined
   DefaultPrice: 32.0
-  TempProbeAveragingWindow: 90
+  # Issue 147: a tick takes ~18s in prod (full Shelly refresh), so 180s holds ~10 samples - enough headroom over TempProbeMinSamples
+  TempProbeAveragingWindow: 180
   TempProbeMinSamples: 4
   
 
@@ -230,6 +231,9 @@ Outputs:
       - TempProbe: Pool Solar
         Condition: GreaterThan
         Temperature: 75.0
+        # Issue 147: hysteresis so the fan runs until the switch cools below 70°C instead of flapping around 75°C
+        FallBackTemp: 70.0
+        AtLeastSeconds: 60
     HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM1.1 Lights"  # Power Breaker 1

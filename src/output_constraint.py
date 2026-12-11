@@ -255,6 +255,12 @@ class OutputConstraint:
     def are_there_temp_probe_constraints(self, view: SmartDeviceView, new_output_state: bool) -> tuple[bool, bool | None]:  # noqa: ARG002, PLR0912
         """Evaluate the temperature probe constraints to see if they require the output to be off.
 
+        An unavailable (``None``) reading is handled per condition. ``LessThan`` ignores it
+        (Issue 45). ``GreaterThan`` keeps an OFF output off. For an ON output it counts as a
+        force-off condition subject to the ``AtLeastSeconds`` dwell (Issue 147). A brief gap
+        in readings therefore does not switch a running output off, while a sustained outage
+        still fails safe.
+
         Args:
             view (SmartDeviceView): The current view of the smart devices.
             new_output_state (bool): The proposed new state of the output (True for ON, False for OFF).
@@ -282,13 +288,22 @@ class OutputConstraint:
 
             if condition == "GreaterThan":
                 if probe_temp is None:
-                    # Issue 45: If temp probe = N/A for greater than condition, constraint exists.
-                    self._reset_dwell(on_key, off_key)
-                    self.logger.log_message(f"Output {self.name} cannot turn on because temperature probe {probe_name} reading is not available.", "all")
-                    return True, False
-                # permit_on: hot enough to allow/keep on; force_off: cold enough to drop out.
-                permit_on = probe_temp >= set_temp
-                force_off = probe_temp < set_temp if fall_back_temp is None else probe_temp < float(fall_back_temp)
+                    if not current_output_state:
+                        # Issue 45: If temp probe = N/A for greater than condition, constraint exists.
+                        self._reset_dwell(on_key, off_key)
+                        self.logger.log_message(f"Output {self.name} cannot turn on because temperature probe {probe_name} reading is not available.", "all")
+                        return True, False
+                    # Issue 147: the output is ON. Treat N/A as a force-off condition that is
+                    # subject to the AtLeastSeconds dwell, so a brief gap in readings (e.g. a
+                    # drained averaging window) does not switch a running output off. A sustained
+                    # outage still fails safe once the dwell elapses; without AtLeastSeconds the
+                    # output turns off immediately, as before.
+                    permit_on = False
+                    force_off = True
+                else:
+                    # permit_on: hot enough to allow/keep on; force_off: cold enough to drop out.
+                    permit_on = probe_temp >= set_temp
+                    force_off = probe_temp < set_temp if fall_back_temp is None else probe_temp < float(fall_back_temp)
             elif condition == "LessThan":
                 if probe_temp is None:
                     # Issue 45: Ignore temp probe = N/A for less than condition.
@@ -307,7 +322,8 @@ class OutputConstraint:
 
             if current_output_state:  # Currently ON: stays on unless the force-off condition has held.
                 if force_off and force_off_held:
-                    self.logger.log_message(f"Output {self.name}: temperature probe {probe_name} reading {probe_temp:.1f}°C has met the switch-off condition; output must turn off.", "all")
+                    reading_text = f"{probe_temp:.1f}°C" if probe_temp is not None else "N/A"
+                    self.logger.log_message(f"Output {self.name}: temperature probe {probe_name} reading {reading_text} has met the switch-off condition; output must turn off.", "all")
                     return True, False
                 continue  # No constraint: stay on (within range, or force-off not yet held long enough).
 

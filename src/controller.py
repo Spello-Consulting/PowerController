@@ -649,13 +649,20 @@ class PowerController:
         self.pricing.refresh_price_data_if_time(is_new_day)
 
         # Get a snapshot of all smart devices.
-        # If a sequence is already in-flight for any output, skip the blocking refresh and
-        # use the last-known snapshot so the main loop keeps ticking. The sequence completion
-        # callback (set_wake_event) will trigger a new iteration where a full refresh runs.
-        if self._has_pending_actions():     # Issue 84: if we have pending actions, we may be in a long-running sequence and the device status may be changing frequently. In this case, skip the refresh and just get the latest view snapshot to keep the main loop ticking smoothly.
+        # Issue 84: if a sequence is still in flight in the SmartDeviceWorker, skip the blocking
+        # refresh (it would queue behind the sequence) and use the last-known snapshot so the
+        # main loop keeps ticking. The sequence completion callback (set_wake_event) triggers a
+        # new iteration.
+        # Issue 147: only skip while a sequence is genuinely in flight. Once every pending
+        # action's result is available the worker is idle, so refresh normally. Skipping on a
+        # merely unconfirmed action starved the temp-probe averager of a sample for every probe
+        # each time any output switched, which could drain a window below TempProbeMinSamples.
+        if self._has_in_flight_sequences():
             view = self._get_latest_status_view()
+            view_is_fresh = False
         else:
             view = self._refresh_device_statuses()
+            view_is_fresh = True
 
         # Record the latest temp probe readings into the rolling-average buffers. Done
         # before any consumer reads a probe temperature so averaged values are current.
@@ -692,7 +699,7 @@ class PowerController:
         self._review_run_plans(view)
 
         # Evaluate the conditions for each output and make changes if needed
-        state_change = self._evaluate_conditions(view)
+        state_change = self._evaluate_conditions(view, view_is_fresh=view_is_fresh)
 
         # Deal with config changes including downstream objects
         self._check_for_configuration_changes(view)
@@ -921,12 +928,34 @@ class PowerController:
         for output in self.outputs:
             output.review_run_plan(view)
 
-    def _has_pending_actions(self) -> bool:
-        """Return True if any output currently has an in-flight action request."""
-        return any(output.get_action_request() is not None for output in self.outputs)
+    def _has_in_flight_sequences(self) -> bool:
+        """Return True if any output's action sequence is still running in the SmartDeviceWorker.
 
-    def _evaluate_conditions(self, view: SmartDeviceView) -> bool:
+        An output keeps its action request until :meth:`_evaluate_conditions` confirms it, which
+        is later in the tick than the device refresh. A request whose result is already
+        available has finished executing, so the worker is idle for it and a refresh would not
+        block behind it (Issue 147).
+
+        Returns:
+            bool: True if at least one pending action has been submitted to the worker and has
+            no result yet.
+        """
+        for output in self.outputs:
+            pending_action = output.get_action_request()
+            if pending_action is None or pending_action.worker_request_id is None:
+                continue
+            if self.smart_device_worker.get_result(pending_action.worker_request_id) is None:
+                return True
+        return False
+
+    def _evaluate_conditions(self, view: SmartDeviceView, view_is_fresh: bool = False) -> bool:
         """Evaluate the conditions for each output.
+
+        Args:
+            view (SmartDeviceView): The device snapshot taken at the start of this tick.
+            view_is_fresh (bool): True when ``view`` was refreshed this tick after every
+                pending action had already finished. A completed action then needs no extra
+                refresh: ``view`` already reflects the change (Issue 147).
 
         Returns:
             bool: True if one or more outputs changed state, False otherwise.
@@ -945,7 +974,12 @@ class PowerController:
 
                 # Request has completed, successfully or not. Clear the request ID in the output
                 state_change = True
-                view = self._refresh_device_statuses()  # Refresh the view after the change
+                if not view_is_fresh:
+                    # The tick started on a stale snapshot (the sequence finished after the
+                    # tick began), so refresh to see the change. Feed the averager too so the
+                    # fresh probe readings are not lost (Issue 147).
+                    view = self._refresh_device_statuses()
+                    self.temp_probe_averager.record(view)
 
                 if request_result.ok:
                     output.record_action_complete(pending_action, view)  # Record the action complete

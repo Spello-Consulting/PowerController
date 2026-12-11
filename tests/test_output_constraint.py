@@ -302,3 +302,53 @@ class TestTempProbeConstraintSchema:
         item = {"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0, "AtLeastSeconds": -5}
         validator = Validator({"c": {"type": "dict", "schema": _temp_probe_constraint_schema()}})
         assert not validator.validate({"c": item})
+
+
+_ROOF_GT_DWELL_120 = [{"TempProbe": "Temp Roof", "Condition": "GreaterThan", "Temperature": 37.0, "FallBackTemp": 33.0, "AtLeastSeconds": 120}]
+
+
+class TestUnavailableReadingWhileOn:
+    """Issue 147: an N/A GreaterThan reading on a running output honours AtLeastSeconds."""
+
+    def _constraint(self, config=_ROOF_GT_DWELL_120):
+        return _make_constraint(_raw_averager(), _make_view(40.0, 25.0), config)
+
+    def test_brief_na_keeps_output_on(self, clock):
+        c = self._constraint()
+        assert c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False) == (False, None)
+        clock.advance(60)
+        assert c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False) == (False, None)
+
+    def test_sustained_na_forces_off_after_dwell(self, clock):
+        c = self._constraint()
+        c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False)
+        clock.advance(121)
+        assert c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False) == (True, False)
+
+    def test_recovered_reading_resets_dwell(self, clock):
+        c = self._constraint()
+        c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False)
+        clock.advance(100)
+        # Reading comes back hot -> force-off run broken.
+        assert c.are_there_temp_probe_constraints(_make_view(45.0, 25.0, output_state=True), False) == (False, None)
+        clock.advance(10)
+        c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False)
+        clock.advance(100)
+        assert c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False) == (False, None)
+
+    def test_na_then_cold_counts_as_contiguous_force_off(self, clock):
+        # N/A followed by a reading below the fallback is one uninterrupted force-off run.
+        c = self._constraint()
+        c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False)
+        clock.advance(70)
+        assert c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=True), False) == (False, None)
+        clock.advance(55)
+        assert c.are_there_temp_probe_constraints(_make_view(30.0, 25.0, output_state=True), False) == (True, False)
+
+    def test_na_while_off_still_blocks_turn_on(self):
+        c = self._constraint()
+        assert c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=False), True) == (True, False)
+
+    def test_na_while_on_without_dwell_forces_off_immediately(self):
+        c = self._constraint(_ROOF_GT)
+        assert c.are_there_temp_probe_constraints(_make_view(None, 25.0, output_state=True), False) == (True, False)

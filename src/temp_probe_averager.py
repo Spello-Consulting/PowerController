@@ -40,11 +40,19 @@ valid value.
 """
 
 import datetime as dt
+import math
 from collections import deque
 from statistics import median
 
 from sc_foundation import DateHelper, SCConfigManager, SCLogger
 from sc_smart_device import SmartDeviceView
+
+# Issue 147: runtime sample-headroom check. The real interval between new readings is
+# tracked per probe (the last _INTERVAL_HISTORY intervals); once _HEADROOM_MIN_INTERVALS
+# have been seen, a warning is logged if TempProbeMinSamples is more than half the samples
+# the window can actually hold.
+_INTERVAL_HISTORY = 20
+_HEADROOM_MIN_INTERVALS = 10
 
 
 class TempProbeAverager:
@@ -73,6 +81,14 @@ class TempProbeAverager:
         # reading after the live window has drained (Issue 133).
         self._last_valid: dict[int, tuple[dt.datetime, float]] = {}
 
+        # Issue 147: per-probe observed intervals (seconds) between appended samples, the
+        # time of each probe's last appended sample, and whether the headroom warning has
+        # been logged since the last (re)initialise.
+        self._sample_intervals: dict[int, deque[float]] = {}
+        self._last_sample_at: dict[int, dt.datetime] = {}
+        self._probe_names: dict[int, str] = {}
+        self._headroom_warned: bool = False
+
         self.initialise()
 
     def initialise(self) -> None:
@@ -99,12 +115,17 @@ class TempProbeAverager:
         except (ValueError, TypeError):
             self.min_samples = 1
 
+        # Re-arm the runtime headroom warning so a config change is re-checked (Issue 147).
+        self._headroom_warned = False
+
         if self.enabled:
             self.logger.log_message(f"Temp probe averaging enabled with a {self.window_seconds} second rolling window (median; min {self.min_samples} sample(s)).", "debug")
             self._warn_if_min_samples_unreachable()
         else:
             # Disabled: drop any buffered samples so a later re-enable starts clean.
             self._samples.clear()
+            self._sample_intervals.clear()
+            self._last_sample_at.clear()
             self._last_reading_time.clear()
             self._last_valid.clear()
             self.logger.log_message("Temp probe averaging disabled; using point-in-time readings.", "debug")
@@ -176,6 +197,7 @@ class TempProbeAverager:
                 if raw_temp is not None:
                     try:
                         buffer.append((now, float(raw_temp)))
+                        self._track_sample_interval(probe_id, probe.get("Name"), now)
                     except (ValueError, TypeError):
                         pass
 
@@ -184,6 +206,66 @@ class TempProbeAverager:
             median_value = self._window_median(probe_id, now)
             if median_value is not None:
                 self._last_valid[probe_id] = (now, median_value)
+
+        self._check_sample_headroom()
+
+    def _track_sample_interval(self, probe_id: int, probe_name: str | None, now: dt.datetime) -> None:
+        """Record the interval since the probe's previous appended sample.
+
+        Intervals longer than the averaging window are ignored. They reflect the probe pausing
+        (for example while its required output is off), not its normal sample rate.
+
+        Args:
+            probe_id (int): The integer temperature probe ID.
+            probe_name (str | None): The probe's name, used in the headroom warning.
+            now (dt.datetime): The time the new sample was appended.
+        """
+        if probe_name:
+            self._probe_names[probe_id] = probe_name
+        previous = self._last_sample_at.get(probe_id)
+        self._last_sample_at[probe_id] = now
+        if previous is None:
+            return
+        interval = (now - previous).total_seconds()
+        if 0 < interval <= self.window_seconds:
+            self._sample_intervals.setdefault(probe_id, deque(maxlen=_INTERVAL_HISTORY)).append(interval)
+
+    def _check_sample_headroom(self) -> None:
+        """Warn once if ``TempProbeMinSamples`` leaves too little headroom at the real sample rate.
+
+        The startup check (:meth:`_warn_if_min_samples_unreachable`) assumes one sample per
+        ``PollingInterval``. In practice a main-loop tick can take much longer (a full device
+        refresh), so the window holds fewer samples than configured. If ``TempProbeMinSamples``
+        is more than half of what the window really holds, losing a couple of readings (for
+        example while an output sequence runs) makes the probe read as unavailable. That
+        switched the Sydney Solar Pump off repeatedly (Issue 147). This check uses the measured
+        median interval between new readings and logs a single warning per (re)initialise.
+        """
+        if self._headroom_warned or self.min_samples <= 1:
+            return
+
+        for probe_id, intervals in self._sample_intervals.items():
+            if len(intervals) < _HEADROOM_MIN_INTERVALS:
+                continue
+            typical_interval = median(intervals)
+            if typical_interval <= 0:
+                continue
+            capacity = int(self.window_seconds // typical_interval) + 1
+            if self.min_samples <= capacity // 2:
+                continue
+
+            probe_name = self._probe_names.get(probe_id, f"ID {probe_id}")
+            needed_window = math.ceil((2 * self.min_samples - 1) * typical_interval)
+            self.logger.log_message(
+                f"TempProbeMinSamples ({self.min_samples}) leaves little headroom for temp probe {probe_name}: "
+                f"new readings arrive about every {typical_interval:.0f}s, so the {self.window_seconds}s averaging "
+                f"window holds only about {capacity} sample(s). Missing a couple of readings (for example while an "
+                f"output sequence runs) will make the probe read as unavailable. Widen TempProbeAveragingWindow to at "
+                f"least {needed_window}s or lower TempProbeMinSamples to {max(1, capacity // 2)}.",
+                "warning",
+            )
+            self._headroom_warned = True
+            return
 
     def _window_median(self, probe_id: int, now: dt.datetime) -> float | None:
         """Return the current in-window median for a probe, or ``None`` if untrustworthy.
