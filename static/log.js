@@ -39,10 +39,19 @@
     inFlight = true;
     fetch(contentUrl(), { cache: "no-store" })
       .then(function (response) {
+        if (response.status === 403) {
+          // The access key was missing/invalid. Retrying is futile and every
+          // attempt writes a warning to the server log, so stop polling.
+          stopPolling();
+          live.checked = false;
+          setStatus("unauthorized — add ?key= to the URL");
+          return null;
+        }
         if (!response.ok) throw new Error("HTTP " + response.status);
         return response.json();
       })
       .then(function (chunk) {
+        if (!chunk) return;
         var follow = isNearBottom();
         if (chunk.reset) {
           pre.textContent = chunk.text;
@@ -63,11 +72,15 @@
       });
   }
 
-  function setLive(enabled) {
+  function stopPolling() {
     if (timer) {
       clearInterval(timer);
       timer = null;
     }
+  }
+
+  function setLive(enabled) {
+    stopPolling();
     if (enabled) {
       poll();
       timer = setInterval(poll, POLL_INTERVAL_MS);
