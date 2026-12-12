@@ -232,9 +232,9 @@ Outputs:
     TempProbeConstraints:
       - TempProbe: Pool Solar
         Condition: GreaterThan
-        Temperature: 75.0
+        Temperature: 65.0
         # Issue 147: hysteresis so the fan runs until the switch cools below 70°C instead of flapping around 75°C
-        FallBackTemp: 70.0
+        FallBackTemp: 60.0
         AtLeastSeconds: 60
     HideFromWebApp: True
     HideFromViewerApp: True
