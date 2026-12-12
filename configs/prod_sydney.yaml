@@ -9,7 +9,8 @@ General:
   PrintToConsole: False
   # A default price to use if the Amber API is not available and there is no schedule price defined
   DefaultPrice: 32.0
-  TempProbeAveragingWindow: 90
+  # Issue 147: a tick takes ~18s in prod (full Shelly refresh), so 180s holds ~10 samples - enough headroom over TempProbeMinSamples
+  TempProbeAveragingWindow: 180
   TempProbeMinSamples: 4
   
 
@@ -211,7 +212,9 @@ Outputs:
         AtLeastSeconds: 120
       - TempProbe: Temp Pool Water
         Condition: LessThan
-        Temperature: 29.6
+        # Issue 147: hysteresis - heat until the pool exceeds 29.6°C, then don't restart until it has cooled to 29.1°C
+        Temperature: 29.1
+        FallBackTemp: 29.6
         AtLeastSeconds: 120
   - Name: Solar Fan   # Power Breaker 3
     DeviceOutput: Solar Fan Output
@@ -229,7 +232,10 @@ Outputs:
     TempProbeConstraints:
       - TempProbe: Pool Solar
         Condition: GreaterThan
-        Temperature: 75.0
+        Temperature: 65.0
+        # Issue 147: hysteresis so the fan runs until the switch cools below 70°C instead of flapping around 75°C
+        FallBackTemp: 60.0
+        AtLeastSeconds: 60
     HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM1.1 Lights"  # Power Breaker 1
@@ -237,9 +243,9 @@ Outputs:
     DeviceMeter: Power EM1.1
     Mode: BestPrice
     Schedule: General
-    PowerOnThresholdWatts: 2
-    PowerOffThresholdWatts: 1
-    MinEnergyToLog: 1
+    PowerOnThresholdWatts: 0
+    PowerOffThresholdWatts: 0
+    MinEnergyToLog: 0
     HideFromWebApp: True
     HideFromViewerApp: True
   - Name: "EM1.2 Workshop"  # Power Breaker 7
@@ -333,8 +339,8 @@ Outputs:
     DatesOff:
       - StartDate: 2026-05-12
         EndDate: 2026-09-24
-    MaxBestPrice: 15.0
-    MaxPriorityPrice: 20.0
+    MaxBestPrice: 25.0
+    MaxPriorityPrice: 30.0
     DeviceMeter: Hot Water M1
     HideFromWebApp: False
     HideFromViewerApp: False
