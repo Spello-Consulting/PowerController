@@ -1572,7 +1572,7 @@
 </tr>
 <tr>
 <td style="text-align: left;">MaxShortfallHours</td>
-<td style="text-align: left;">Maximum number of shortfall hours we can carry forward from previous days.</td>
+<td style="text-align: left;">Maximum number of shortfall hours we can carry forward from previous days. Each day the carry-over is adjusted by that day's target hours minus the hours actually run, then capped to between -MaxShortfallHours (a credit from over-running) and +MaxShortfallHours. Anything beyond the cap is discarded rather than carried forward. Set to 0 to disable carry-over.</td>
 </tr>
 <tr>
 <td style="text-align: left;">MaxBestPrice</td>
