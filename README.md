@@ -20,6 +20,7 @@ The Power Controller is a Python-based automation tool that schedules and contro
 * Vary preferred operating times each month (e.g. run your pool pump for longer in the summer).
 * Email notification for critical errors and excess eneegy usage.
 * Email notification when a Shelly device firmware update has been available for 2 days or longer.
+* Email notification when a smart device hasn't been seen (offline or unreachable) for a configurable number of hours, plus a recovery email when it comes back.
 * Integration with the BetterStack uptime for heatbeat monitoring.
 
 Please see the [PowerController website](https://spello-consulting.github.io/PowerController/) for complete instructions for installing and using the app.

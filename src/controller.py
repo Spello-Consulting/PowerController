@@ -84,6 +84,34 @@ TRIM_LOGFILE_INTERVAL = dt.timedelta(hours=2)
 FIRMWARE_CHECK_INTERVAL = dt.timedelta(hours=24)
 FIRMWARE_UPDATE_NOTIFY_DELAY = dt.timedelta(days=2)
 
+# Device "not seen" alerting (issue #153). Notifiable-issue identifiers for the alert raised when a
+# smart device hasn't been seen for longer than its configured EmailAlertWhenNotSeenForHours.
+NOT_SEEN_ISSUE_TYPE = "Not seen"
+
+
+def resolve_not_seen_threshold(device_config: dict, global_hours: float | None) -> float | None:
+    """Return the "not seen" alert threshold (hours) that applies to a device (issue #153).
+
+    A per-device ``EmailAlertWhenNotSeenForHours`` always wins, and ``0`` disables the alert for
+    that device. Otherwise the global ``SCSmartDevices.EmailAlertWhenNotSeenForHours`` applies.
+    This includes devices configured with ``ExpectOffline: true``: that flag only means a device
+    may be offline temporarily, so it doesn't suppress a long-outage alert.
+
+    Args:
+        device_config (dict): The device's entry from ``SCSmartDevices.Devices`` (may be empty).
+        global_hours (float | None): The global threshold, or None if not configured.
+
+    Returns:
+        float | None: The threshold in hours, or None if alerting is disabled for this device.
+    """
+    device_hours = device_config.get("EmailAlertWhenNotSeenForHours")
+    if device_hours is not None:
+        return float(device_hours) if device_hours > 0 else None
+    if global_hours:
+        return float(global_hours)
+    return None
+
+
 
 def describe_exception(e: BaseException) -> str:
     """Describe an exception, including its chained cause.
@@ -208,6 +236,10 @@ class PowerController:
         # runtime notifiable-issues list, so a restart resets the 2-day clock.
         self.notify_firmware_updates: bool = False
         self._firmware_last_check: dt.datetime | None = None
+
+        # Device "not seen" alerting (issue #153). LastSeen is runtime-only in sc-smart-device, so a
+        # device not seen since startup is measured from the time the controller started.
+        self._started_at: dt.datetime = DateHelper.now()
 
         self._initialise(startup_mode=True)
         self.update_device_locations = True
@@ -691,6 +723,9 @@ class PowerController:
 
         # Log Shelly firmware status at startup and notify on long-outstanding updates
         self._check_shelly_firmware_status(view)
+
+        # Email an alert for devices that haven't been seen for too long, and a recovery email when they return
+        self._check_devices_not_seen(view)
 
         # Calculate the running totals for each output
         self._calculate_running_totals(view, is_new_day=is_new_day)
@@ -1661,6 +1696,54 @@ class PowerController:
             else:
                 # Up to date: clear any previously-tracked update so a future update starts afresh.
                 self.logger.clear_notifiable_issue(entity=entity, issue_type=issue_type)
+
+    def _check_devices_not_seen(self, view: SmartDeviceView) -> None:
+        """Email an alert when a smart device hasn't been seen for too long (issue #153).
+
+        For each device with a "not seen" threshold (see ``resolve_not_seen_threshold``), the time
+        since its ``LastSeen`` (the last successful status retrieval) is compared to the threshold.
+        Once exceeded, a notifiable issue is reported with no extra send delay, so a single alert
+        email goes out on the next tick. While the device is within the threshold the issue is
+        cleared, which sends a recovery email if (and only if) an alert was sent.
+
+        ``LastSeen`` is runtime-only, so a device not seen since startup is measured from the time
+        the controller started. The configuration is read on each call so a reload takes effect
+        immediately; disabling the alert clears any tracked issue.
+
+        Args:
+            view (SmartDeviceView): The current SmartDeviceView snapshot.
+        """
+        now = DateHelper.now()
+        global_hours = self.config.get("SCSmartDevices", "EmailAlertWhenNotSeenForHours", default=None)
+        device_list = self.config.get("SCSmartDevices", "Devices", default=[]) or []
+        device_configs = {device.get("Name"): device for device in device_list}
+
+        for device_id in view.get_device_id_list():
+            name = view.get_device_name(device_id)
+            entity = f"Smart device '{name}'"
+            threshold_hours = resolve_not_seen_threshold(device_configs.get(name, {}), global_hours)  # pyright: ignore[reportArgumentType]
+            if threshold_hours is None:
+                self.logger.clear_notifiable_issue(entity=entity, issue_type=NOT_SEEN_ISSUE_TYPE)
+                continue
+
+            last_seen = view.get_device_last_seen(device_id)
+            reference = last_seen or self._started_at
+            not_seen_for = now - reference
+            if not_seen_for < dt.timedelta(hours=threshold_hours):
+                self.logger.clear_notifiable_issue(entity=entity, issue_type=NOT_SEEN_ISSUE_TYPE)
+                continue
+
+            hours_str = f"{not_seen_for.total_seconds() / 3600:.1f}"
+            if last_seen is None:
+                detail = f"not been seen since PowerController started at {self._started_at:%Y-%m-%d %H:%M} ({hours_str} hours ago)"
+            else:
+                detail = f"not been seen for {hours_str} hours (last seen {last_seen:%Y-%m-%d %H:%M})"
+            self.logger.report_notifiable_issue(
+                entity=entity,
+                issue_type=NOT_SEEN_ISSUE_TYPE,
+                send_delay=0,
+                message=f"Device has {detail}, which exceeds the alert threshold of {threshold_hours:g} hours. It may be offline or unreachable.",
+            )
 
     def _apply_last_reading_grace(self, temperature: float | None, valid_time: dt.datetime | None, current_time: dt.datetime) -> float | None:
         """Invalidate a last-valid temperature once it is older than the configured grace.

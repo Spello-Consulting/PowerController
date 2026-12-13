@@ -49,6 +49,7 @@ AmberAPI:
 SCSmartDevices:
   AllowDebugLogging: False
   NotifyFirmwareUpdates: True
+  EmailAlertWhenNotSeenForHours: 18
   ResponseTimeout: 8
   RetryCount: 3
   RetryDelay: 5

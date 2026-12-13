@@ -44,6 +44,7 @@ AmberAPI:
 SCSmartDevices:
   AllowDebugLogging: False
   NotifyFirmwareUpdates: True
+  # EmailAlertWhenNotSeenForHours: 1
   Devices:
     - Name: Sydney Dev A
       Model: Shelly2PMG3
@@ -88,14 +89,14 @@ Outputs:
     MaxShortfallHours: 0
     MaxBestPrice: 25.0
     MaxPriorityPrice: 30.0
-  - Name: Tesla
-    Type: teslamate
-    CarID: 1
-    DaysOfHistory: 14
-    AmberChannel: general
-    Schedule: General
-    HideFromWebApp: False
-    HideFromViewerApp: False
+  # - Name: Tesla
+  #   Type: teslamate
+  #   CarID: 1
+  #   DaysOfHistory: 14
+  #   AmberChannel: general
+  #   Schedule: General
+  #   HideFromWebApp: False
+  #   HideFromViewerApp: False
 
 
 Location:
@@ -202,7 +203,7 @@ TempProbeLogging:
 
 
 TeslaMate:
-  Enable: True
+  Enable: False
   RefreshInterval: 1    # How often to refresh the TeslaMate data (in minutes). 
   Host: 192.168.86.36   # The host address of the TeslaMate database (or use the TESLAMATE_DB_HOST environment variable)
   Port: 5432            # The port number of the TeslaMate database (or use the TESLAMATE_DB_PORT environment variable)
