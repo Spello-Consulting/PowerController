@@ -89,17 +89,17 @@ FIRMWARE_UPDATE_NOTIFY_DELAY = dt.timedelta(days=2)
 NOT_SEEN_ISSUE_TYPE = "Not seen"
 
 
-def resolve_not_seen_threshold(device_config: dict, global_hours: float | None, expect_offline: bool) -> float | None:
+def resolve_not_seen_threshold(device_config: dict, global_hours: float | None) -> float | None:
     """Return the "not seen" alert threshold (hours) that applies to a device (issue #153).
 
     A per-device ``EmailAlertWhenNotSeenForHours`` always wins, and ``0`` disables the alert for
-    that device. Otherwise the global ``SCSmartDevices.EmailAlertWhenNotSeenForHours`` applies,
-    except to devices configured with ``ExpectOffline: true``, which must opt in per device.
+    that device. Otherwise the global ``SCSmartDevices.EmailAlertWhenNotSeenForHours`` applies.
+    This includes devices configured with ``ExpectOffline: true``: that flag only means a device
+    may be offline temporarily, so it doesn't suppress a long-outage alert.
 
     Args:
         device_config (dict): The device's entry from ``SCSmartDevices.Devices`` (may be empty).
         global_hours (float | None): The global threshold, or None if not configured.
-        expect_offline (bool): Whether the device is configured as expected to be offline.
 
     Returns:
         float | None: The threshold in hours, or None if alerting is disabled for this device.
@@ -107,7 +107,7 @@ def resolve_not_seen_threshold(device_config: dict, global_hours: float | None, 
     device_hours = device_config.get("EmailAlertWhenNotSeenForHours")
     if device_hours is not None:
         return float(device_hours) if device_hours > 0 else None
-    if global_hours and not expect_offline:
+    if global_hours:
         return float(global_hours)
     return None
 
@@ -1721,7 +1721,7 @@ class PowerController:
         for device_id in view.get_device_id_list():
             name = view.get_device_name(device_id)
             entity = f"Smart device '{name}'"
-            threshold_hours = resolve_not_seen_threshold(device_configs.get(name, {}), global_hours, view.get_device_expect_offline(device_id))  # pyright: ignore[reportArgumentType]
+            threshold_hours = resolve_not_seen_threshold(device_configs.get(name, {}), global_hours)  # pyright: ignore[reportArgumentType]
             if threshold_hours is None:
                 self.logger.clear_notifiable_issue(entity=entity, issue_type=NOT_SEEN_ISSUE_TYPE)
                 continue

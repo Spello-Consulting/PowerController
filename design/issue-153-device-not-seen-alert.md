@@ -60,17 +60,18 @@ The email reads, for example:
 
 ```text
 device value set?   -> use it (0 = disabled for this device)
-else global set?    -> use it, unless the device has ExpectOffline: true
+else global set?    -> use it
 else                -> disabled
 ```
 
 The device config is looked up by `Name` in `SCSmartDevices.Devices`, the same way
 `_monitor_device_internal_temps` finds `DeviceAlertTemp`.
 
-**Decision to confirm: `ExpectOffline`.** sc-smart-device already lets a device be marked
-`ExpectOffline: true`, meaning "this device may be offline regularly, don't warn". I recommend
-that the **global** threshold skips those devices, while an explicit **per-device** threshold
-still applies. That way you can opt one in, e.g. "it's often offline, but tell me after 48 hours".
+**`ExpectOffline` doesn't exempt a device.** sc-smart-device lets a device be marked
+`ExpectOffline: true`, but that only means the device may be offline *temporarily*. If an alert
+threshold applies (global or per-device), the device is still reported once it's unseen for longer
+than that. (The first draft skipped the global threshold for these devices; that was changed after
+dev testing.)
 
 ### 4.3 A device not seen since startup (`LastSeen is None`)
 
@@ -95,8 +96,7 @@ def _check_devices_not_seen(self, view: SmartDeviceView) -> None:
     device_configs = {d.get("Name"): d for d in self.config.get("SCSmartDevices", "Devices", default=[]) or []}
     for device_id in view.get_device_id_list():
         name = view.get_device_name(device_id)
-        hours = self._resolve_not_seen_threshold(device_configs.get(name, {}), global_hours,
-                                                 view.get_device_expect_offline(device_id))
+        hours = resolve_not_seen_threshold(device_configs.get(name, {}), global_hours)
         entity, issue_type = f"Smart device '{name}'", "Not seen"
         if not hours:
             self.logger.clear_notifiable_issue(entity=entity, issue_type=issue_type)  # disabled via config reload
@@ -131,8 +131,7 @@ SCSmartDevices:
   EmailAlertWhenNotSeenForHours: 6        # all devices
   Devices:
     - Name: Garage Probe
-      ExpectOffline: true
-      EmailAlertWhenNotSeenForHours: 48   # opted in despite ExpectOffline
+      EmailAlertWhenNotSeenForHours: 48   # longer threshold for this device
     - Name: Spare Plug
       EmailAlertWhenNotSeenForHours: 0    # never alert
 ```
@@ -155,7 +154,7 @@ logger, a config, `_started_at`) and a synthetic view.
 3. Global 6h, last seen 1h ago → `clear_notifiable_issue` (recovery path).
 4. A per-device value overrides the global value (device 12h, global 6h, seen 7h ago → clear).
 5. Per-device `0` disables the alert even when a global value is set.
-6. `ExpectOffline` device: the global value is ignored and a per-device value is honoured.
+6. `ExpectOffline` devices still alert under both the global and per-device values.
 7. `LastSeen is None`: measured from `_started_at`, below the threshold → clear, above → report,
    and the message mentions the start time.
 8. Fractional hours (0.5h) work.

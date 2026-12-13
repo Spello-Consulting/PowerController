@@ -48,18 +48,18 @@ The threshold for each device is worked out as follows:
 
 1. If the device has its own `EmailAlertWhenNotSeenForHours`, that value is used (`0` disables
    the alert for that device).
-2. Otherwise the global `SCSmartDevices.EmailAlertWhenNotSeenForHours` is used, **except** for
-   devices configured with `ExpectOffline: True`. Those devices only alert if they have their
-   own setting.
+2. Otherwise the global `SCSmartDevices.EmailAlertWhenNotSeenForHours` is used.
 3. If neither is set, no alert is sent for the device.
+
+`ExpectOffline: True` doesn't affect these alerts. It only means a device may be offline
+temporarily, so a device that stays unseen past its threshold is still reported.
 
 ```yaml
 SCSmartDevices:
   EmailAlertWhenNotSeenForHours: 6        # All devices
   Devices:
     - Name: Garage Probe
-      ExpectOffline: True
-      EmailAlertWhenNotSeenForHours: 48   # Opted in despite ExpectOffline
+      EmailAlertWhenNotSeenForHours: 48   # Longer threshold for this device
     - Name: Spare Plug
       EmailAlertWhenNotSeenForHours: 0    # Never alert
 ```

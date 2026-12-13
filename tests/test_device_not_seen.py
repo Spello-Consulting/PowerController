@@ -2,7 +2,7 @@
 
 These exercise ``PowerController._check_devices_not_seen`` against a lightweight stub ``self``
 and a synthetic ``SmartDeviceView``, asserting when the notifiable issue is reported (alert) or
-cleared (recovery), and how the global / per-device / ExpectOffline settings combine.
+cleared (recovery), and how the global and per-device settings combine.
 """
 
 from __future__ import annotations
@@ -81,20 +81,19 @@ def _cleared(stub: SimpleNamespace) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("device_config", "global_hours", "expect_offline", "expected"),
+    ("device_config", "global_hours", "expected"),
     [
-        ({}, None, False, None),                                    # nothing configured
-        ({}, 6, False, 6.0),                                        # global applies
-        ({}, 0, False, None),                                       # global 0 = disabled
-        ({"EmailAlertWhenNotSeenForHours": 12}, 6, False, 12.0),    # device overrides global
-        ({"EmailAlertWhenNotSeenForHours": 0}, 6, False, None),     # device 0 disables
-        ({}, 6, True, None),                                        # ExpectOffline ignores global
-        ({"EmailAlertWhenNotSeenForHours": 48}, 6, True, 48.0),     # ...but honours per-device
-        ({"EmailAlertWhenNotSeenForHours": 0.5}, None, False, 0.5),  # fractional hours
+        ({}, None, None),                                    # nothing configured
+        ({}, 6, 6.0),                                        # global applies
+        ({}, 0, None),                                       # global 0 = disabled
+        ({"EmailAlertWhenNotSeenForHours": 12}, 6, 12.0),    # device overrides global
+        ({"EmailAlertWhenNotSeenForHours": 0}, 6, None),     # device 0 disables
+        ({"EmailAlertWhenNotSeenForHours": 48}, None, 48.0),  # device only, no global
+        ({"EmailAlertWhenNotSeenForHours": 0.5}, None, 0.5),  # fractional hours
     ],
 )
-def test_resolve_not_seen_threshold(device_config: dict, global_hours: float | None, expect_offline: bool, expected: float | None) -> None:
-    assert resolve_not_seen_threshold(device_config, global_hours, expect_offline) == expected
+def test_resolve_not_seen_threshold(device_config: dict, global_hours: float | None, expected: float | None) -> None:
+    assert resolve_not_seen_threshold(device_config, global_hours) == expected
 
 
 # ── The check itself ──────────────────────────────────────────────────────────
@@ -143,17 +142,21 @@ def test_device_zero_disables_alert() -> None:
     assert not _reported(stub)
 
 
-def test_expect_offline_ignores_global_but_honours_device_setting() -> None:
+def test_expect_offline_device_still_alerts() -> None:
+    """ExpectOffline only means "may be offline temporarily"; it must not suppress the alert."""
     config = _StubConfig(global_hours=6, devices=[{"Name": "Garage Probe", "EmailAlertWhenNotSeenForHours": 48}])
     stub = _make_stub(config)
     view = _make_view([
-        _device(1, "Shed Plug", last_seen_hours_ago=10, expect_offline=True),
-        _device(2, "Garage Probe", last_seen_hours_ago=50, expect_offline=True),
+        _device(1, "Shed Plug", last_seen_hours_ago=10, expect_offline=True),     # global applies
+        _device(2, "Garage Probe", last_seen_hours_ago=50, expect_offline=True),  # per-device applies
+        _device(3, "Spare Plug", last_seen_hours_ago=1, expect_offline=True),     # within threshold
     ])
     _run(stub, view)
 
     reported = [c.kwargs["entity"] for c in stub.logger.report_notifiable_issue.call_args_list]
-    assert reported == ["Smart device 'Garage Probe'"]
+    cleared = [c.kwargs["entity"] for c in stub.logger.clear_notifiable_issue.call_args_list]
+    assert reported == ["Smart device 'Shed Plug'", "Smart device 'Garage Probe'"]
+    assert cleared == ["Smart device 'Spare Plug'"]
 
 
 def test_never_seen_measured_from_startup_below_threshold() -> None:
