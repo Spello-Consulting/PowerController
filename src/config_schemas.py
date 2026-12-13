@@ -32,10 +32,12 @@ class ConfigSchema:
                 "schema": {
                     "MaxConcurrentErrors": {"type": "number", "required": False, "nullable": True, "min": 0},
                     "NotifyFirmwareUpdates": {"type": "boolean", "required": False, "nullable": True},
+                    "EmailAlertWhenNotSeenForHours": {"type": "number", "required": False, "nullable": True, "min": 0, "max": 720},
                     "Devices": {
                         "schema": {
                             "schema": {
                                 "DeviceAlertTemp": {"type": "number", "required": False, "nullable": True, "min": 20.0, "max": 100.0},
+                                "EmailAlertWhenNotSeenForHours": {"type": "number", "required": False, "nullable": True, "min": 0, "max": 720},
                             },
                         },
                     },
