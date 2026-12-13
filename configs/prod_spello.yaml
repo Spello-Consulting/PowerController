@@ -32,6 +32,7 @@ AmberAPI:
 SCSmartDevices:
   AllowDebugLogging: False
   NotifyFirmwareUpdates: True
+  EmailAlertWhenNotSeenForHours: 12
   Devices:
     - Name: ShellyPool1
       Model: Shelly2PMG3
