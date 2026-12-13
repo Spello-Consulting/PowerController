@@ -78,7 +78,7 @@ Note: Required keys are shown in **bold**.
 | MaxHours | Maximum number of hours to run each day |
 | TargetHours | Target number of hours to run each day. Set to -1 to run for all hours comply with the price and/or schedule constaints. |
 | MonthlyTargetHours | Override the TargetHours for a specific month of the year |
-| MaxShortfallHours | Maximum number of shortfall hours we can carry forward from previous days. |
+| MaxShortfallHours | Maximum number of shortfall hours we can carry forward from previous days. Each day the carry-over is adjusted by that day's target hours minus the hours actually run, then capped to between -MaxShortfallHours (a credit from over-running) and +MaxShortfallHours. Anything beyond the cap is discarded rather than carried forward. Set to 0 to disable carry-over. |
 | MaxBestPrice | The maximum price to run at when in BestPrice mode. |
 | MaxPriorityPrice | The maximum price to run when we haven't run for the minimum number of hours (MinHours) yet. |
 | DatesOff | Optional list of date ranges when the output should not run. A list of StartDate and EndDate pairs. Dates are in the format yyyy-mm-dd |

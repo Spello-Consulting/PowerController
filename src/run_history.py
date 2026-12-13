@@ -557,8 +557,10 @@ class RunHistory:
         running_shortfall = oldest_day["PriorShortfall"] if self.run_plan_target_mode == RunPlanTargetHours.NORMAL else 0.0
 
         for day in self.history["DailyData"]:
-            # Calculate the running total for this day
-            day["PriorShortfall"] = max(-self.max_shortfall_hours, min(self.max_shortfall_hours, running_shortfall))
+            # Issue 152: clamp the running total itself, not just the stored copy, so that
+            # hidden shortfall (or credit) beyond MaxShortfallHours isn't carried forward
+            running_shortfall = max(-self.max_shortfall_hours, min(self.max_shortfall_hours, running_shortfall))
+            day["PriorShortfall"] = running_shortfall
 
             # Issue 53: make sure target hours is up to date
             if day["Date"] == DateHelper.today():
@@ -589,8 +591,13 @@ class RunHistory:
             self.history["CurrentTotals"]["ActualHours"] += day["ActualHours"]
             self.history["CurrentTotals"]["ActualDays"] += 1
 
-            # Adjust running_shortfall for the next day
-            running_shortfall += status_data.target_hours - day["ActualHours"] if status_data.target_hours is not None else 0.0
+            # Adjust running_shortfall for the next day. Issue 152: use the day's own target
+            # (which may differ by month), falling back to the current target if not recorded.
+            day_target = day.get("TargetHours")
+            if day_target is None:
+                day_target = status_data.target_hours
+            if day_target is not None:
+                running_shortfall += day_target - day["ActualHours"]
 
         # Calculate the remaining values for CurrentTotals
         self.history["HistoryDays"] = len(self.history["DailyData"])

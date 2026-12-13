@@ -361,6 +361,110 @@ class TestGetPriorShortfall:
 
 
 # ---------------------------------------------------------------------------
+# Shortfall carry-over across days (Issue 152)
+# ---------------------------------------------------------------------------
+
+def _shortfall_config(target_hours=7, max_shortfall=2):
+    return {
+        "Name": "Pool Pump",
+        "TargetHours": target_hours,
+        "MinHours": 3,
+        "MaxHours": 10,
+        "DaysOfHistory": 30,
+        "MaxShortfallHours": max_shortfall,
+    }
+
+
+def _history_with_days(actual_hours: list[float], target_hours: list[float | None] | None = None,
+                       seed_shortfall: float = 0.0, config: dict | None = None) -> RunHistory:
+    """Build a RunHistory whose DailyData ends today, one closed run per day.
+
+    Args:
+        actual_hours: Hours run on each day, oldest first. The last entry is today.
+        target_hours: Recorded TargetHours for each day. Defaults to 7 for every day.
+        seed_shortfall: PriorShortfall stored on the oldest day.
+        config: Output config. Defaults to _shortfall_config().
+
+    Returns:
+        RunHistory: The history with its totals recalculated.
+    """
+    rh = RunHistory(_make_logger(), config or _shortfall_config())
+    today = DateHelper.today()
+    n = len(actual_hours)
+    targets = target_hours if target_hours is not None else [7.0] * n
+    for i, (hours, target) in enumerate(zip(actual_hours, targets, strict=True)):
+        day_date = today - dt.timedelta(days=n - 1 - i)
+        day = RunHistory._create_day_object(day_date, _status(target_hours=target))
+        start = dt.datetime.combine(day_date, dt.time(6, 0))
+        day["DeviceRuns"].append({
+            "StartTime": start,
+            "EndTime": start + dt.timedelta(hours=hours),
+            "ActualHours": hours,
+            "EnergyUsed": 0,
+            "TotalCost": 0.0,
+        })
+        rh.history["DailyData"].append(day)
+    rh.history["DailyData"][0]["PriorShortfall"] = seed_shortfall
+    rh._update_totals(_status(target_hours=targets[-1]))
+    return rh
+
+
+class TestShortfallCarryOver:
+    def test_shortfall_clamped_at_max(self):
+        # 5h/day against a 7h target: shortfall builds but never exceeds 2
+        rh = _history_with_days([5.0, 5.0, 5.0, 5.0])
+        priors = [d["PriorShortfall"] for d in rh.history["DailyData"]]
+        assert priors == pytest.approx([0.0, 2.0, 2.0, 2.0])
+
+    def test_shortfall_does_not_accumulate_hidden_excess(self):
+        # Issue 152: after several days pinned at the max, running 8.43h (1.43h over target)
+        # should leave 2 - 1.43 = 0.57h, not a value driven by hidden excess shortfall.
+        rh = _history_with_days([5.0, 5.0, 5.0, 8.43, 0.0])
+        shortfall, max_sf = rh.get_prior_shortfall()
+        assert max_sf == 2
+        assert shortfall == pytest.approx(0.57)
+
+    def test_credit_does_not_accumulate_hidden_excess(self):
+        # Overrunning by 3h a day caps at -2; one 5h day should then bring it back to 0
+        rh = _history_with_days([10.0, 10.0, 10.0, 5.0, 0.0])
+        shortfall, _ = rh.get_prior_shortfall()
+        assert shortfall == pytest.approx(0.0)
+
+    def test_sydney_pool_pump_history_issue_152(self):
+        # Real Sydney pool pump actuals 29 Nov - 12 Dec 2026, today (13 Dec) at 0h so far
+        actuals = [9.212, 8.324, 5.606, 5.907, 5.0, 4.998, 5.086, 5.59,
+                   6.956, 7.286, 6.761, 7.496, 7.536, 8.431, 0.0]
+        rh = _history_with_days(actuals, seed_shortfall=-2.0)
+        priors = [d["PriorShortfall"] for d in rh.history["DailyData"]]
+        # Previously reported 1.811 for today; correct carry-over is a small credit
+        assert priors[-1] == pytest.approx(-0.510, abs=1e-3)
+        assert all(-2.0 <= p <= 2.0 for p in priors)
+
+    def test_dropping_oldest_day_does_not_change_later_shortfall(self):
+        # Because each day's PriorShortfall is the clamped running total, recalculating
+        # from a later starting day (as happens when old days roll off) gives the same result.
+        actuals = [9.0, 9.0, 9.0, 5.0, 4.0, 6.0, 8.0, 0.0]
+        full = _history_with_days(actuals)
+        later_seed = full.history["DailyData"][3]["PriorShortfall"]
+        trimmed = _history_with_days(actuals[3:], seed_shortfall=later_seed)
+        assert trimmed.get_prior_shortfall()[0] == pytest.approx(full.get_prior_shortfall()[0])
+
+    def test_each_day_uses_its_own_target(self):
+        # Day 1 target 5h, ran 5h: no shortfall. Day 2 target 7h, ran 6h: 1h shortfall.
+        # Using today's 7h target for day 1 would wrongly add 2h.
+        rh = _history_with_days([5.0, 6.0, 0.0], target_hours=[5.0, 7.0, 7.0])
+        assert rh.get_prior_shortfall()[0] == pytest.approx(1.0)
+
+    def test_missing_day_target_falls_back_to_current_target(self):
+        rh = _history_with_days([6.0, 0.0], target_hours=[None, 7.0])
+        assert rh.get_prior_shortfall()[0] == pytest.approx(1.0)
+
+    def test_zero_max_shortfall_disables_carry_over(self):
+        rh = _history_with_days([2.0, 2.0, 0.0], config=_shortfall_config(max_shortfall=0))
+        assert rh.get_prior_shortfall()[0] == 0.0
+
+
+# ---------------------------------------------------------------------------
 # Midnight rollover via tick()
 # ---------------------------------------------------------------------------
 
