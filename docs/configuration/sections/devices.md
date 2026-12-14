@@ -13,6 +13,8 @@ the following keys from the `SCSmartDevices` section:
 |:--|:--|
 | NotifyFirmwareUpdates | Set to True to email a notification when a firmware update has been available for one of your Shelly Gen2+ devices for 2 days or longer. Default False. |
 | EmailAlertWhenNotSeenForHours | Email an alert when a device hasn't been seen (no status retrieved) for this many hours, and a recovery email when it comes back. Applies to every device unless overridden per device. Fractional hours are allowed; 0 or not set disables the alert. |
+| OfflineLogFile | CSV file that records each period a device is offline (see [Device offline log](#device-offline-log)). Default `logs/device_offline_log.csv`. Set to blank to disable. |
+| OfflineLogMaxDays | Rows for outages that ended more than this many days ago are removed from the offline log. Default 365. |
 
 The following key can also be set on an individual device in `SCSmartDevices.Devices`:
 
@@ -69,6 +71,43 @@ started is measured from the start time, so after a restart an offline device is
 threshold has passed since the restart.
 
 These alerts also require a configured email sender (see the [Email](email.md) section).
+
+## Device offline log
+
+PowerController records every period a smart device is offline in a CSV file
+(`OfflineLogFile`, by default `logs/device_offline_log.csv`), with one row per outage:
+
+| Column | Description |
+|:--|:--|
+| Device Name | The device's `Name`. |
+| Went Offline | When PowerController first saw the device offline. |
+| Back Online | When it was seen online again. Blank while the device is still offline. |
+| Time Offline (mins) | How long the device was offline, in whole minutes. Blank while the device is still offline. |
+
+```csv
+Device Name,Went Offline,Back Online,Time Offline (mins)
+Garage Probe,2026-12-15 09:12:30,2026-12-15 09:47:00,34
+Pool Pump,2026-12-15 13:05:10,,
+```
+
+A row with a blank `Back Online` is still open. When PowerController starts:
+
+* If a device is offline and already has an open row, it was offline when PowerController last
+  stopped, so the row is kept with its original `Went Offline` time.
+* If a device is offline and has no open row, a new row is started.
+* If a device is online but has an open row, it came back while PowerController was stopped. The
+  actual time isn't known, so the row is closed at the startup time.
+
+All devices are logged, including those with `ExpectOffline: True`. The log is only updated from
+a device status refresh that completed, so a refresh that times out never records a false outage.
+Rows for outages that ended more than `OfflineLogMaxDays` days ago are removed; open rows are
+always kept.
+
+```yaml
+SCSmartDevices:
+  OfflineLogFile: logs/device_offline_log.csv   # Set to blank to disable
+  OfflineLogMaxDays: 365
+```
 
 ## More information
 

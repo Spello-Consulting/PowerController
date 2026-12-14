@@ -34,6 +34,7 @@ from sc_smart_device import (
 
 
 from config_schemas import ConfigSchema
+from device_offline_log import DEFAULT_OFFLINE_LOG_FILE, DEFAULT_OFFLINE_LOG_MAX_DAYS, DeviceOfflineLog
 from external_services import ExternalServiceHelper
 from helpers import get_currency_symbols
 from local_enumerations import (
@@ -240,6 +241,11 @@ class PowerController:
         # Device "not seen" alerting (issue #153). LastSeen is runtime-only in sc-smart-device, so a
         # device not seen since startup is measured from the time the controller started.
         self._started_at: dt.datetime = DateHelper.now()
+
+        # Device offline log (issue #156): one CSV row per offline period. Only updated from a
+        # status refresh that completed, so the all-offline placeholder snapshot is never logged.
+        self.device_offline_log = DeviceOfflineLog(self.logger)
+        self._last_device_refresh_ok: bool = False
 
         self._initialise(startup_mode=True)
         self.update_device_locations = True
@@ -518,6 +524,10 @@ class PowerController:
         # Whether to email a notification when a Shelly Gen2+ firmware update stays available for
         # 2+ days (issue #139). Re-read here so a config reload picks up a change.
         self.notify_firmware_updates = bool(self.config.get("SCSmartDevices", "NotifyFirmwareUpdates", default=False))
+        self.device_offline_log.configure(
+            self.config.get("SCSmartDevices", "OfflineLogFile", default=DEFAULT_OFFLINE_LOG_FILE),  # pyright: ignore[reportArgumentType]
+            self.config.get("SCSmartDevices", "OfflineLogMaxDays", default=DEFAULT_OFFLINE_LOG_MAX_DAYS),  # pyright: ignore[reportArgumentType]
+        )
 
         # Reinitialise if needed
         if not startup_mode:
@@ -727,6 +737,9 @@ class PowerController:
         # Email an alert for devices that haven't been seen for too long, and a recovery email when they return
         self._check_devices_not_seen(view)
 
+        # Record devices going offline and coming back online in the device offline log
+        self._update_device_offline_log(view, view_is_fresh=view_is_fresh)
+
         # Calculate the running totals for each output
         self._calculate_running_totals(view, is_new_day=is_new_day)
 
@@ -888,6 +901,7 @@ class PowerController:
         req_id = self.smart_device_worker.request_refresh_status()
         # Give a long timeout as we may be blocked by a long running sequence
         done = self.smart_device_worker.wait_for_result(req_id, timeout=90.0)
+        self._last_device_refresh_ok = bool(done)
         if done:
             # self.logger.log_message("Completed SmartDevice refresh.", "debug")
             pass
@@ -1744,6 +1758,20 @@ class PowerController:
                 send_delay=0,
                 message=f"Device has {detail}, which exceeds the alert threshold of {threshold_hours:g} hours. It may be offline or unreachable.",
             )
+
+    def _update_device_offline_log(self, view: SmartDeviceView, view_is_fresh: bool) -> None:
+        """Update the device offline log from this tick's snapshot (issue #156).
+
+        Only a snapshot from a status refresh that completed is used. Before the first successful
+        refresh sc-smart-device reports every device as offline, so a timed-out refresh (which
+        falls back to the last snapshot) or a reused snapshot (sequence in flight) is skipped.
+
+        Args:
+            view (SmartDeviceView): The current SmartDeviceView snapshot.
+            view_is_fresh (bool): True if the view came from a refresh on this tick.
+        """
+        if view_is_fresh and self._last_device_refresh_ok:
+            self.device_offline_log.update(view)
 
     def _apply_last_reading_grace(self, temperature: float | None, valid_time: dt.datetime | None, current_time: dt.datetime) -> float | None:
         """Invalidate a last-valid temperature once it is older than the configured grace.

@@ -4,7 +4,7 @@
 class ConfigSchema:
     """Base class for configuration schemas."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.placeholders = {
             "DeviceType": {
                 "WebsiteAccessKey": "<Your website API key here>",
@@ -33,6 +33,8 @@ class ConfigSchema:
                     "MaxConcurrentErrors": {"type": "number", "required": False, "nullable": True, "min": 0},
                     "NotifyFirmwareUpdates": {"type": "boolean", "required": False, "nullable": True},
                     "EmailAlertWhenNotSeenForHours": {"type": "number", "required": False, "nullable": True, "min": 0, "max": 720},
+                    "OfflineLogFile": {"type": "string", "required": False, "nullable": True},
+                    "OfflineLogMaxDays": {"type": "number", "required": False, "nullable": True, "min": 1, "max": 3650},
                     "Devices": {
                         "schema": {
                             "schema": {
@@ -529,6 +531,28 @@ class ConfigSchema:
             {
                 "name": "Temperature",
                 "type": "float",
+            },
+        ]
+
+        # Device offline log (issue #156). Back Online and Time Offline are blank while a device is
+        # still offline, which CSVReader can't parse as datetime/int, so they're read as strings.
+        self.device_offline_log_config = [
+            {
+                "name": "Device Name",
+                "type": "str",
+            },
+            {
+                "name": "Went Offline",
+                "type": "datetime",
+                "format": "%Y-%m-%d %H:%M:%S",
+            },
+            {
+                "name": "Back Online",
+                "type": "str",
+            },
+            {
+                "name": "Time Offline (mins)",
+                "type": "str",
             },
         ]
 

@@ -33,6 +33,8 @@ SCSmartDevices:
   AllowDebugLogging: False
   NotifyFirmwareUpdates: True
   EmailAlertWhenNotSeenForHours: 12
+  OfflineLogFile: logs/device_offline_log.csv   # One CSV row per device outage. Set to blank to disable.
+  OfflineLogMaxDays: 365
   Devices:
     - Name: ShellyPool1
       Model: Shelly2PMG3

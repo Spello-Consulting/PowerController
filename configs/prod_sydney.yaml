@@ -50,6 +50,8 @@ SCSmartDevices:
   AllowDebugLogging: False
   NotifyFirmwareUpdates: True
   EmailAlertWhenNotSeenForHours: 18
+  OfflineLogFile: logs/device_offline_log.csv   # One CSV row per device outage. Set to blank to disable.
+  OfflineLogMaxDays: 365
   ResponseTimeout: 8
   RetryCount: 3
   RetryDelay: 5
