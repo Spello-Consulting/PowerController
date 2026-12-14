@@ -21,6 +21,7 @@ The Power Controller is a Python-based automation tool that schedules and contro
 * Email notification for critical errors and excess eneegy usage.
 * Email notification when a Shelly device firmware update has been available for 2 days or longer.
 * Email notification when a smart device hasn't been seen (offline or unreachable) for a configurable number of hours, plus a recovery email when it comes back.
+* Device offline log: a CSV file with one row for each period a smart device was offline, showing when it went offline, when it came back and for how long.
 * Integration with the BetterStack uptime for heatbeat monitoring.
 
 Please see the [PowerController website](https://spello-consulting.github.io/PowerController/) for complete instructions for installing and using the app.
