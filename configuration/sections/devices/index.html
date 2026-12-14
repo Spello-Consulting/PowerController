@@ -784,6 +784,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#device-offline-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Device offline log
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#more-information" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1267,6 +1278,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#device-offline-log" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Device offline log
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#more-information" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1315,6 +1337,14 @@ the following keys from the <code>SCSmartDevices</code> section:</p>
 <tr>
 <td style="text-align: left;">EmailAlertWhenNotSeenForHours</td>
 <td style="text-align: left;">Email an alert when a device hasn't been seen (no status retrieved) for this many hours, and a recovery email when it comes back. Applies to every device unless overridden per device. Fractional hours are allowed; 0 or not set disables the alert.</td>
+</tr>
+<tr>
+<td style="text-align: left;">OfflineLogFile</td>
+<td style="text-align: left;">CSV file that records each period a device is offline (see <a href="#device-offline-log">Device offline log</a>). Default <code>logs/device_offline_log.csv</code>. Set to blank to disable.</td>
+</tr>
+<tr>
+<td style="text-align: left;">OfflineLogMaxDays</td>
+<td style="text-align: left;">Rows for outages that ended more than this many days ago are removed from the offline log. Default 365.</td>
 </tr>
 </tbody>
 </table>
@@ -1371,6 +1401,55 @@ temporarily, so a device that stays unseen past its threshold is still reported.
 started is measured from the start time, so after a restart an offline device is reported once its
 threshold has passed since the restart.</p>
 <p>These alerts also require a configured email sender (see the <a href="../email/">Email</a> section).</p>
+<h2 id="device-offline-log">Device offline log</h2>
+<p>PowerController records every period a smart device is offline in a CSV file
+(<code>OfflineLogFile</code>, by default <code>logs/device_offline_log.csv</code>), with one row per outage:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Column</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Device Name</td>
+<td style="text-align: left;">The device's <code>Name</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Went Offline</td>
+<td style="text-align: left;">When PowerController first saw the device offline.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Back Online</td>
+<td style="text-align: left;">When it was seen online again. Blank while the device is still offline.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Time Offline (mins)</td>
+<td style="text-align: left;">How long the device was offline, in whole minutes. Blank while the device is still offline.</td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-csv">Device Name,Went Offline,Back Online,Time Offline (mins)
+Garage Probe,2026-12-15 09:12:30,2026-12-15 09:47:00,34
+Pool Pump,2026-12-15 13:05:10,,
+</code></pre>
+<p>A row with a blank <code>Back Online</code> is still open. When PowerController starts:</p>
+<ul>
+<li>If a device is offline and already has an open row, it was offline when PowerController last
+  stopped, so the row is kept with its original <code>Went Offline</code> time.</li>
+<li>If a device is offline and has no open row, a new row is started.</li>
+<li>If a device is online but has an open row, it came back while PowerController was stopped. The
+  actual time isn't known, so the row is closed at the startup time.</li>
+</ul>
+<p>All devices are logged, including those with <code>ExpectOffline: True</code>. The log is only updated from
+a device status refresh that completed, so a refresh that times out never records a false outage.
+Rows for outages that ended more than <code>OfflineLogMaxDays</code> days ago are removed; open rows are
+always kept.</p>
+<pre><code class="language-yaml">SCSmartDevices:
+  OfflineLogFile: logs/device_offline_log.csv   # Set to blank to disable
+  OfflineLogMaxDays: 365
+</code></pre>
 <h2 id="more-information">More information</h2>
 <p>See the <a href="https://spello-consulting.github.io/sc-smart-device/">Smart Device Getting Started guide</a> for details on how to configure this section.</p>
 
