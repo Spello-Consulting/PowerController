@@ -39,6 +39,7 @@ SCSmartDevices:
     - Name: ShellyPool1
       Model: Shelly2PMG3
       Hostname: 192.168.86.28
+      EmailAlertWhenNotSeenForHours: 0
       ExpectOffline: True
       Outputs:
         - Name: "Pool Pump"
@@ -51,6 +52,7 @@ SCSmartDevices:
     - Name: ShellyPool2
       Model: Shelly2PMG3
       Hostname: 192.168.86.27
+      EmailAlertWhenNotSeenForHours: 0
       ExpectOffline: True
       Outputs:
         - Name: "Heating Pump"
